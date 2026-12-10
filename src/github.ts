@@ -1,0 +1,273 @@
+import type { ModConfig, UpdateStrategy } from "./schema.ts";
+
+export interface GitHubRelease {
+  tag_name: string;
+  name: string | null;
+  draft: boolean;
+  prerelease: boolean;
+  published_at: string | null;
+  html_url: string;
+  assets: Array<{ name: string; browser_download_url: string }>;
+}
+
+export interface GitHubTag {
+  name: string;
+  commit: { sha: string };
+}
+
+export interface ResolvedUpstreamVersion {
+  tag: string;
+  sha: string | null;
+  publishedAt: string | null;
+  source: "release" | "tag" | "branch";
+  url: string;
+}
+
+export interface CompatibilityReport {
+  repo: string;
+  grade: "green" | "yellow" | "red";
+  license: string | null;
+  defaultBranch: string;
+  language: string | null;
+  recommendedStrategy: UpdateStrategy;
+  recommendedTagPattern: string | null;
+  latestDetectedVersion: string | null;
+  detectedPlatforms: string[];
+  workflows: string[];
+  notes: string[];
+}
+
+function ghApiBase(): string {
+  return (process.env.PATCHFORGE_GITHUB_API_BASE || "https://api.github.com").replace(/\/$/, "");
+}
+
+function ghHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "patchforge-engine/0.1",
+  };
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { headers: ghHeaders() });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`GitHub API ${res.status} for ${url}: ${body.slice(0, 200)}`);
+  }
+  return (await res.json()) as T;
+}
+
+export function selectMatchingRelease(
+  releases: GitHubRelease[],
+  opts: { tagPattern?: string; ignorePrereleases: boolean },
+): GitHubRelease | null {
+  const regex = opts.tagPattern ? new RegExp(opts.tagPattern) : null;
+  for (const rel of releases) {
+    if (rel.draft) continue;
+    if (opts.ignorePrereleases && rel.prerelease) continue;
+    if (regex && !regex.test(rel.tag_name)) continue;
+    return rel;
+  }
+  return null;
+}
+
+export function selectMatchingTag(
+  tags: GitHubTag[],
+  opts: { tagPattern?: string },
+): GitHubTag | null {
+  const regex = opts.tagPattern ? new RegExp(opts.tagPattern) : null;
+  for (const tag of tags) {
+    if (regex && !regex.test(tag.name)) continue;
+    return tag;
+  }
+  return null;
+}
+
+export async function resolveLatestUpstreamVersion(
+  config: ModConfig,
+): Promise<ResolvedUpstreamVersion> {
+  const { repo, strategy, tagPattern, ignorePrereleases, fallbackBranch } = config.upstream;
+
+  if (strategy === "releases") {
+    const releases = await fetchJson<GitHubRelease[]>(
+      `${ghApiBase()}/repos/${repo}/releases?per_page=30`,
+    );
+    const matched = selectMatchingRelease(releases, { tagPattern, ignorePrereleases });
+    if (matched) {
+      let sha: string | null = null;
+      try {
+        const refData = await fetchJson<{ object?: { sha?: string } }>(
+          `${ghApiBase()}/repos/${repo}/git/ref/tags/${encodeURIComponent(matched.tag_name)}`,
+        );
+        sha = refData.object?.sha ?? null;
+      } catch {
+        sha = null;
+      }
+      return {
+        tag: matched.tag_name,
+        sha,
+        publishedAt: matched.published_at,
+        source: "release",
+        url: matched.html_url,
+      };
+    }
+  }
+
+  if (strategy === "tags" || strategy === "releases") {
+    const tags = await fetchJson<GitHubTag[]>(
+      `${ghApiBase()}/repos/${repo}/tags?per_page=30`,
+    );
+    const matched = selectMatchingTag(tags, { tagPattern });
+    if (matched) {
+      return {
+        tag: matched.name,
+        sha: matched.commit.sha,
+        publishedAt: null,
+        source: "tag",
+        url: `https://github.com/${repo}/releases/tag/${encodeURIComponent(matched.name)}`,
+      };
+    }
+  }
+
+  const branchData = await fetchJson<{ commit: { sha: string; commit: { committer?: { date?: string } } } }>(
+    `${ghApiBase()}/repos/${repo}/branches/${encodeURIComponent(fallbackBranch)}`,
+  );
+  return {
+    tag: fallbackBranch,
+    sha: branchData.commit.sha,
+    publishedAt: branchData.commit.commit.committer?.date ?? null,
+    source: "branch",
+    url: `https://github.com/${repo}/tree/${encodeURIComponent(fallbackBranch)}`,
+  };
+}
+
+export async function inspectRepository(repo: string): Promise<CompatibilityReport> {
+  const meta = await fetchJson<{
+    full_name: string;
+    default_branch: string;
+    language: string | null;
+    archived: boolean;
+    license: { spdx_id?: string } | null;
+  }>(`${ghApiBase()}/repos/${repo}`);
+
+  const [releases, tags, rootEntries, workflowEntries] = await Promise.all([
+    fetchJson<GitHubRelease[]>(`${ghApiBase()}/repos/${repo}/releases?per_page=15`).catch(
+      () => [] as GitHubRelease[],
+    ),
+    fetchJson<GitHubTag[]>(`${ghApiBase()}/repos/${repo}/tags?per_page=15`).catch(
+      () => [] as GitHubTag[],
+    ),
+    fetchJson<Array<{ name: string; type: string }>>(
+      `${ghApiBase()}/repos/${repo}/contents`,
+    ).catch(() => [] as Array<{ name: string; type: string }>),
+    fetchJson<Array<{ name: string }>>(
+      `${ghApiBase()}/repos/${repo}/contents/.github/workflows`,
+    ).catch(() => [] as Array<{ name: string }>),
+  ]);
+
+  const notes: string[] = [];
+  const rootNames = new Set(rootEntries.map((e) => e.name.toLowerCase()));
+  const workflows = workflowEntries.map((w) => w.name);
+
+  // Detect semver tag pattern vs noisy/mixed releases
+  const semverRegex = /^v\d+\.\d+\.\d+$/;
+  const stableReleases = releases.filter((r) => !r.draft && !r.prerelease);
+  const semverReleases = stableReleases.filter((r) => semverRegex.test(r.tag_name));
+  const hasMixedReleases =
+    stableReleases.length > 0 && semverReleases.length > 0 && semverReleases.length < stableReleases.length;
+
+  let recommendedStrategy: UpdateStrategy = "branch";
+  let recommendedTagPattern: string | null = null;
+  let latestDetectedVersion: string | null = null;
+
+  if (semverReleases.length > 0) {
+    recommendedStrategy = "releases";
+    recommendedTagPattern = "^v\\d+\\.\\d+\\.\\d+$";
+    latestDetectedVersion = semverReleases[0]!.tag_name;
+    if (hasMixedReleases) {
+      notes.push(
+        "Releases mezclados detectados (ej. betas o modelos aparte): se recomienda filtrar con tagPattern ^v\\d+\\.\\d+\\.\\d+$.",
+      );
+    }
+  } else if (stableReleases.length > 0) {
+    recommendedStrategy = "releases";
+    latestDetectedVersion = stableReleases[0]!.tag_name;
+  } else if (tags.length > 0) {
+    recommendedStrategy = "tags";
+    const semverTag = tags.find((t) => semverRegex.test(t.name));
+    if (semverTag) {
+      recommendedTagPattern = "^v\\d+\\.\\d+\\.\\d+$";
+      latestDetectedVersion = semverTag.name;
+    } else {
+      latestDetectedVersion = tags[0]!.name;
+    }
+  } else {
+    recommendedStrategy = "branch";
+    latestDetectedVersion = meta.default_branch;
+    notes.push(`Sin releases ni tags detectados; se usará la rama '${meta.default_branch}'.`);
+  }
+
+  // Detect platforms
+  const detectedPlatforms = new Set<string>();
+  const wfJoined = workflows.join(" ").toLowerCase();
+  const assetJoined = stableReleases
+    .flatMap((r) => r.assets.map((a) => a.name.toLowerCase()))
+    .join(" ");
+
+  if (wfJoined.includes("windows") || assetJoined.includes("windows") || assetJoined.includes(".exe")) {
+    detectedPlatforms.add("windows-x64");
+  }
+  if (wfJoined.includes("linux") || assetJoined.includes("linux") || assetJoined.includes(".deb")) {
+    detectedPlatforms.add("linux-x64");
+  }
+  if (rootNames.has("android") || wfJoined.includes("android") || assetJoined.includes(".apk")) {
+    detectedPlatforms.add("android-arm64");
+  }
+  if (detectedPlatforms.size === 0 && (rootNames.has("cargo.toml") || rootNames.has("package.json"))) {
+    detectedPlatforms.add("windows-x64");
+    detectedPlatforms.add("linux-x64");
+  }
+
+  // Compatibility grade
+  const license = meta.license?.spdx_id ?? null;
+  let grade: CompatibilityReport["grade"] = "green";
+
+  if (meta.archived) {
+    grade = "yellow";
+    notes.push("El repositorio está archivado (no recibirá actualizaciones upstream).");
+  }
+  if (!license || license === "NOASSERTION") {
+    grade = "red";
+    notes.push("No tiene una licencia open-source estándar reconocida (riesgo legal al redistribuir).");
+  }
+  if (workflows.length === 0) {
+    if (grade === "green") grade = "yellow";
+    notes.push("No se encontraron workflows en .github/workflows para inferir la receta de build.");
+  }
+  if (rootNames.has("google-services.json")) {
+    if (grade === "green") grade = "yellow";
+    notes.push("Detectado google-services.json (puede requerir modo FOSS para compilar en Android sin push).");
+  }
+  if (rootNames.has("cargo.toml")) {
+    notes.push("Proyecto Rust detectado: compilable en runners públicos de GitHub Actions (Linux y Windows).");
+  }
+
+  return {
+    repo: meta.full_name,
+    grade,
+    license,
+    defaultBranch: meta.default_branch,
+    language: meta.language,
+    recommendedStrategy,
+    recommendedTagPattern,
+    latestDetectedVersion,
+    detectedPlatforms: [...detectedPlatforms],
+    workflows,
+    notes,
+  };
+}

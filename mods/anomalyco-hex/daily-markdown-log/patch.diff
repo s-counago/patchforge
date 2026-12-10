@@ -1,0 +1,212 @@
+diff --git a/src/history.rs b/src/history.rs
+index d2429b8..ee8d3d3 100644
+--- a/src/history.rs
++++ b/src/history.rs
+@@ -25,6 +25,7 @@ mod deferred;
+ pub(crate) mod paste_source;
+ mod persistence;
+ pub mod playback;
++pub mod daily_markdown_log;
+ pub mod recordings;
+ pub mod stats;
+ #[cfg(all(target_os = "macos", hex_capture))]
+@@ -468,6 +469,8 @@ impl HistoryStore {
+     /// Record one successful result. Returns the stable entry ID, or `None`
+     /// while retention is off.
+     pub fn record(&mut self, draft: HistoryDraft, now_ms: u64) -> io::Result<Option<u64>> {
++        #[cfg(not(test))]
++        daily_markdown_log::append_draft_default(&draft, now_ms);
+         self.record_result(draft, now_ms, false)
+     }
+ 
+diff --git a/src/history/daily_markdown_log.rs b/src/history/daily_markdown_log.rs
+new file mode 100644
+index 0000000..6f1114a
+--- /dev/null
++++ b/src/history/daily_markdown_log.rs
+@@ -0,0 +1,185 @@
++//! Daily Markdown dictation log (`~/HexLogs/YYYY-MM-DD.md`).
++//!
++//! Appends each completed dictation transcript to a per-day Markdown file in
++//! the user's home directory. Errors are logged and never interrupt dictation.
++
++use std::fs::{self, OpenOptions};
++use std::io::{self, Write};
++use std::path::{Path, PathBuf};
++
++use super::{HistoryDraft, HistoryKind};
++
++const LOG_DIR_NAME: &str = "HexLogs";
++
++/// Returns the default directory for daily Markdown logs (`~/HexLogs` or
++/// `%USERPROFILE%\HexLogs`).
++#[cfg_attr(test, allow(dead_code))]
++pub fn default_log_dir() -> Option<PathBuf> {
++    dirs::home_dir().map(|home| home.join(LOG_DIR_NAME))
++}
++
++/// Appends `draft` to the default daily Markdown log directory, logging any
++/// filesystem error instead of failing the dictation record.
++#[cfg_attr(test, allow(dead_code))]
++pub fn append_draft_default(draft: &HistoryDraft, now_ms: u64) {
++    let Some(dir) = default_log_dir() else {
++        tracing::warn!("could not resolve home directory for daily markdown log");
++        return;
++    };
++    if let Err(error) = append_entry_to_dir(
++        &dir,
++        &draft.final_text,
++        draft.application.as_deref(),
++        draft.kind,
++        now_ms,
++    ) {
++        tracing::warn!(%error, "could not write dictation to daily markdown log");
++    }
++}
++
++/// Appends one completed dictation entry to `<dir>/YYYY-MM-DD.md`.
++pub fn append_entry_to_dir(
++    dir: &Path,
++    final_text: &str,
++    application: Option<&str>,
++    kind: HistoryKind,
++    now_ms: u64,
++) -> io::Result<()> {
++    let text = final_text.trim();
++    if text.is_empty() {
++        return Ok(());
++    }
++
++    fs::create_dir_all(dir)?;
++    let (year, month, day, hour, minute, second) = utc_components_from_ms(now_ms);
++    let date_label = format!("{year:04}-{month:02}-{day:02}");
++    let time_label = format!("{hour:02}:{minute:02}:{second:02}");
++    let file_path = dir.join(format!("{date_label}.md"));
++    let needs_header = !file_path.exists() || fs::metadata(&file_path)?.len() == 0;
++
++    let mut file = OpenOptions::new()
++        .create(true)
++        .append(true)
++        .open(&file_path)?;
++
++    if needs_header {
++        writeln!(file, "# Hex Dictation Log - {date_label}\n")?;
++    }
++
++    let formatted = format_markdown_entry(&time_label, application, kind, text);
++    writeln!(file, "{formatted}")?;
++    file.flush()
++}
++
++fn format_markdown_entry(
++    time_label: &str,
++    application: Option<&str>,
++    kind: HistoryKind,
++    text: &str,
++) -> String {
++    let context = match application.map(str::trim).filter(|app| !app.is_empty()) {
++        Some(app) => format!("{app} / {}", kind.label()),
++        None => kind.label().to_string(),
++    };
++
++    let mut lines = text.lines();
++    let first = lines.next().unwrap_or("");
++    let mut out = format!("- **[{time_label} UTC]** *({context})*: {first}");
++    for extra in lines {
++        out.push_str("\n  ");
++        out.push_str(extra);
++    }
++    out
++}
++
++/// Converts Unix epoch milliseconds to `(year, month, day, hour, minute, second)` in UTC.
++fn utc_components_from_ms(now_ms: u64) -> (i64, u32, u32, u32, u32, u32) {
++    let total_secs = now_ms / 1_000;
++    let secs_of_day = (total_secs % 86_400) as u32;
++    let hour = secs_of_day / 3_600;
++    let minute = (secs_of_day % 3_600) / 60;
++    let second = secs_of_day % 60;
++
++    let days_since_epoch = (total_secs / 86_400) as i64;
++    let z = days_since_epoch + 719_468;
++    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
++    let doe = (z - era * 146_097) as u64;
++    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
++    let y = (yoe as i64) + era * 400;
++    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++    let mp = (5 * doy + 2) / 153;
++    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
++    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
++    let year = if month <= 2 { y + 1 } else { y };
++
++    (year, month, day, hour, minute, second)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn utc_components_handles_leap_day_and_standard_dates() {
++        // 2024-02-29 14:35:09 UTC
++        assert_eq!(
++            utc_components_from_ms(1_709_217_309_000),
++            (2024, 2, 29, 14, 35, 9)
++        );
++        // 2026-12-10 00:00:00 UTC
++        assert_eq!(
++            utc_components_from_ms(1_796_860_800_000),
++            (2026, 12, 10, 0, 0, 0)
++        );
++    }
++
++    #[test]
++    fn appends_daily_markdown_entries_and_skips_blank_text() {
++        let dir = std::env::temp_dir().join(format!(
++            "hex-daily-md-log-test-{}",
++            std::process::id()
++        ));
++        let _ = fs::remove_dir_all(&dir);
++
++        // Blank text creates no file.
++        append_entry_to_dir(
++            &dir,
++            "   \n\t  ",
++            Some("Notepad"),
++            HistoryKind::Dictation,
++            1_796_860_800_000,
++        )
++        .unwrap();
++        assert!(!dir.join("2026-12-10.md").exists());
++
++        // First entry creates header + bullet.
++        append_entry_to_dir(
++            &dir,
++            "Hola mundo desde Hex",
++            Some("VS Code"),
++            HistoryKind::Dictation,
++            1_796_860_805_000,
++        )
++        .unwrap();
++
++        // Second entry appends without duplicating header.
++        append_entry_to_dir(
++            &dir,
++            "Linea 1\nLinea 2",
++            None,
++            HistoryKind::Send,
++            1_796_864_461_000,
++        )
++        .unwrap();
++
++        let content = fs::read_to_string(dir.join("2026-12-10.md")).unwrap();
++        assert_eq!(
++            content.matches("# Hex Dictation Log - 2026-12-10").count(),
++            1
++        );
++        assert!(content.contains("- **[00:00:05 UTC]** *(VS Code / Dictation)*: Hola mundo desde Hex"));
++        assert!(content.contains("- **[01:01:01 UTC]** *(Send)*: Linea 1\n  Linea 2"));
++
++        let _ = fs::remove_dir_all(&dir);
++    }
++}

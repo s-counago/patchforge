@@ -1,0 +1,49 @@
+# PatchForge — Motor de Parches Vivos (Fase 1 + Fase 2)
+
+Motor en TypeScript para mantener **mods comunitarios declarativos** encima de repositorios open-source (como `anomalyco/hex`), con sincronización automática de releases, auditoría estática de seguridad, *rebase* por IA con *circuit breaker* y compilación gratuita para Windows en GitHub Actions.
+
+## Documentación del proyecto
+
+- `docs/ARCHITECTURE_AND_IDEAS.md` — Visión completa, arquitectura, compliance de IA, modos de fallo, monetización y lecciones de Fase 0–2.
+- `docs/OPEN_DECISIONS.md` — Checklist de decisiones pendientes de producto, técnica, seguridad y negocio antes/durante Fase 3 y 4.
+
+## Arquitectura del motor
+
+- `src/schema.ts` — Esquema tipado y validación de `mod.yaml` y `state.json`.
+- `src/github.ts` — Inspector de compatibilidad (🟢/🟡/🔴) y detector inteligente de releases/tags con `tagPattern`.
+- `src/auditor.ts` — Auditor estático de seguridad sobre `git diff` (bloquea red, procesos, `unsafe`, cambios en dependencias o scripts de build salvo política explícita).
+- `src/agent.ts` — Adaptadores *compliant* de agente para Tier 2:
+  - `openrouter`: API/OAuth créditos (`OPENROUTER_API_KEY` / `PATCHFORGE_AI_API_KEY`).
+  - `local-cli`: invoca tu propio CLI local (`claude`, `codex`, `gemini`) usando tu suscripción local.
+- `src/patcher.ts` — Pipeline en 2 niveles:
+  - **Tier 1 (0 tokens):** `git apply` limpio + fallback `--3way`.
+  - **Tier 2 (IA con circuit breaker):** re-aplica según `spec.md` respetando `budget.maxAttempts` y `budget.maxEstimatedCostUsd`.
+- `src/cli.ts` — Interfaz CLI (`inspect`, `check`, `audit`, `sync`).
+
+## Primer mod real incluido
+
+`mods/anomalyco-hex/daily-markdown-log/` — **Hex+ Auto-Log Diario en Markdown**:
+- Guarda cada transcripción completada en `%USERPROFILE%\HexLogs\YYYY-MM-DD.md` (`~/HexLogs/YYYY-MM-DD.md` en Linux/macOS).
+- 0 dependencias nuevas (`Cargo.lock` intacto), 0 llamadas de red, tests unitarios incluidos en Rust.
+
+## Comandos
+
+```bash
+npm install
+npm test                                                   # Tests unitarios + API/SQLite + CLI E2E
+npm run test:e2e                                           # Suite Playwright E2E (servidor real + Chrome headless)
+npm run test:e2e:headed                                    # Igual, viendo el navegador abrirse en directo
+npm run test:all                                           # Typecheck + todos los tests (15/15)
+npm run portal                                             # Arranca el Portal Web en http://127.0.0.1:3737
+npm run cli -- inspect anomalyco/hex
+npm run cli -- check mods/anomalyco-hex/daily-markdown-log
+npm run cli -- audit mods/anomalyco-hex/daily-markdown-log
+npm run cli -- sync mods/anomalyco-hex/daily-markdown-log --target-tag v3.7.0 --dry-run
+```
+
+## Compilar el `.exe` gratis en GitHub Actions (Fase 2)
+
+1. Crea un repositorio **público** en GitHub y sube este proyecto.
+2. *(Opcional, solo para Tier 2 cuando upstream rompa el diff)* Añade `OPENROUTER_API_KEY` en *Settings → Secrets and variables → Actions*.
+3. Ejecuta manualmente el workflow **Sync & Build Hex+ (Windows x64)** (o espera al cron diario).
+4. Descarga tu `hex-daily-log-<version>-windows-x64.exe` listo desde la pestaña **Releases**.

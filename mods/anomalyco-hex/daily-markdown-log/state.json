@@ -1,0 +1,8 @@
+{
+  "lastVerifiedTag": "v3.7.0",
+  "lastVerifiedSha": "741c789db9829fbb236165d62dd15eb4e268049c",
+  "lastSyncAt": "2026-12-10T16:58:36.227Z",
+  "lastSyncTier": "tier1-3way",
+  "lastAuditPassed": true,
+  "lastAuditSummary": "Auditado OK (low): 1 archivo(s) nuevo(s), 1 modificado(s), +188/-0 líneas (sin llamadas de red, sin dependencias nuevas)."
+}

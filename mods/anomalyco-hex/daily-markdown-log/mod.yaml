@@ -1,0 +1,36 @@
+schemaVersion: 1
+id: hex-daily-markdown-log
+name: "Hex+ Auto-Log Diario en Markdown"
+description: >
+  Guarda automáticamente cada dictado completado en un archivo diario Markdown
+  en %USERPROFILE%\HexLogs\YYYY-MM-DD.md (o ~/HexLogs/YYYY-MM-DD.md en Linux/macOS),
+  con hora, aplicación activa y texto transcrito, sin dependencias externas ni llamadas de red.
+
+upstream:
+  repo: anomalyco/hex
+  strategy: releases
+  tagPattern: "^v\\d+\\.\\d+\\.\\d+$"
+  ignorePrereleases: true
+  fallbackBranch: dev
+
+platforms:
+  windows-x64:
+    workflow: .github/workflows/sync-and-build-windows.yml
+    testCommand: "cargo test --locked daily_markdown_log"
+    buildCommand: "cargo build --locked --release"
+    artifactPath: "target/release/hex.exe"
+    outputNamePattern: "hex-daily-log-{version}-windows-x64.exe"
+
+auditPolicy:
+  allowNetworkCalls: false
+  allowProcessSpawn: false
+  allowUnsafeCode: false
+  allowDependencyChanges: false
+  allowBuildScriptChanges: false
+  allowedPaths:
+    - "src/history.rs"
+    - "src/history/daily_markdown_log.rs"
+
+budget:
+  maxAttempts: 3
+  maxEstimatedCostUsd: 0.50

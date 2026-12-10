@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import test from "node:test";
+import type { CompatibilityReport } from "../src/github.ts";
+import type { SyncResult } from "../src/patcher.ts";
+import { createPortalServer } from "../src/web/server.ts";
+
+async function startTestServer(opts?: {
+  inspectReport?: CompatibilityReport;
+  syncResult?: SyncResult;
+}) {
+  let inspectCalls = 0;
+
+  const defaultReport: CompatibilityReport = opts?.inspectReport ?? {
+    repo: "anomalyco/hex",
+    grade: "green",
+    license: "MIT",
+    defaultBranch: "dev",
+    language: "Rust",
+    recommendedStrategy: "releases",
+    recommendedTagPattern: "^v\\d+\\.\\d+\\.\\d+$",
+    latestDetectedVersion: "v3.7.0",
+    detectedPlatforms: ["windows-x64", "linux-x64", "android-arm64"],
+    workflows: ["check-windows.yml", "build-desktop.yml"],
+    notes: ["Proyecto Rust detectado."],
+  };
+
+  const defaultSync: SyncResult = opts?.syncResult ?? {
+    status: "green",
+    modId: "hex-daily-markdown-log",
+    upstreamRepo: "anomalyco/hex",
+    targetTag: "v3.7.0",
+    targetSha: "741c789db9829fbb236165d62dd15eb4e268049c",
+    tierUsed: "tier1-git-apply",
+    aiAttempts: 0,
+    estimatedCostUsd: 0,
+    audit: {
+      passed: true,
+      riskLevel: "low",
+      filesTouched: ["src/history.rs", "src/history/daily_markdown_log.rs"],
+      addedFiles: ["src/history/daily_markdown_log.rs"],
+      modifiedFiles: ["src/history.rs"],
+      deletedFiles: [],
+      addedLines: 188,
+      removedLines: 0,
+      findings: [],
+      humanSummary: "Auditado OK (low): 1 archivo(s) nuevo(s), 1 modificado(s).",
+    },
+    checkoutDir: null,
+    reason: "Luz verde en v3.7.0",
+  };
+
+  const handle = createPortalServer({
+    dbPath: ":memory:",
+    deps: {
+      inspectRepoFn: async () => {
+        inspectCalls++;
+        return defaultReport;
+      },
+      syncModFn: async () => defaultSync,
+    },
+  });
+
+  await new Promise<void>((resolve) => {
+    handle.server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = handle.server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  return {
+    baseUrl,
+    handle,
+    getInspectCalls: () => inspectCalls,
+  };
+}
+
+test("Portal serves UI, lists real Hex mod catalog, and exposes spec + diff details", async () => {
+  const { baseUrl, handle } = await startTestServer();
+  try {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /PatchForge/);
+
+    const listRes = await fetch(`${baseUrl}/api/mods`);
+    assert.equal(listRes.status, 200);
+    const listData = (await listRes.json()) as { mods: Array<{ id: string; audit: { passed: boolean } }> };
+    const hexMod = listData.mods.find((m) => m.id === "hex-daily-markdown-log");
+    assert.ok(hexMod, "Expected real hex-daily-markdown-log mod in catalog");
+    assert.equal(hexMod.audit.passed, true);
+
+    const detailRes = await fetch(`${baseUrl}/api/mods/hex-daily-markdown-log`);
+    assert.equal(detailRes.status, 200);
+    const detailData = (await detailRes.json()) as {
+      mod: { specMarkdown: string; patchDiff: string };
+    };
+    assert.match(detailData.mod.specMarkdown, /HexLogs/);
+    assert.match(detailData.mod.patchDiff, /daily_markdown_log\.rs/);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("Inspector endpoint caches compatibility reports in SQLite", async () => {
+  const { baseUrl, handle, getInspectCalls } = await startTestServer();
+  try {
+    const first = await fetch(`${baseUrl}/api/inspect?repo=https://github.com/anomalyco/hex`);
+    assert.equal(first.status, 200);
+    const firstJson = (await first.json()) as { cached: boolean; report: { grade: string } };
+    assert.equal(firstJson.cached, false);
+    assert.equal(firstJson.report.grade, "green");
+    assert.equal(getInspectCalls(), 1);
+
+    const second = await fetch(`${baseUrl}/api/inspect?repo=anomalyco/hex`);
+    assert.equal(second.status, 200);
+    const secondJson = (await second.json()) as { cached: boolean };
+    assert.equal(secondJson.cached, true);
+    assert.equal(getInspectCalls(), 1);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("Build queue processes sync_mod jobs through traffic-light stages to green", async () => {
+  const { baseUrl, handle } = await startTestServer();
+  try {
+    const enqueueRes = await fetch(`${baseUrl}/api/jobs/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        modId: "hex-daily-markdown-log",
+        aiMode: "none",
+        dryRun: true,
+      }),
+    });
+    assert.equal(enqueueRes.status, 202);
+    const { job } = (await enqueueRes.json()) as { job: { id: string } };
+
+    // Wait briefly for FIFO worker to drain
+    await new Promise((r) => setTimeout(r, 50));
+
+    const jobRes = await fetch(`${baseUrl}/api/jobs/${job.id}`);
+    assert.equal(jobRes.status, 200);
+    const { job: finished } = (await jobRes.json()) as {
+      job: { status: string; stage: string; tierUsed: string; logs: unknown[] };
+    };
+    assert.equal(finished.status, "green");
+    assert.equal(finished.stage, "done");
+    assert.equal(finished.tierUsed, "tier1-git-apply");
+    assert.ok(finished.logs.length >= 4);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("New mod request generates ToS-compliant local CLI command and blocks red repos", async () => {
+  const okServer = await startTestServer();
+  try {
+    const res = await fetch(`${okServer.baseUrl}/api/jobs/request-mod`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        repo: "anomalyco/hex",
+        name: "Pause All Audio",
+        featurePrompt: "Pause media and mute apps without SMTC while dictating on Windows.",
+        platforms: ["windows-x64"],
+        aiMode: "local-cli",
+        localCli: "claude",
+      }),
+    });
+    assert.equal(res.status, 202);
+    const { job } = (await res.json()) as { job: { id: string } };
+    await new Promise((r) => setTimeout(r, 50));
+
+    const doneRes = await fetch(`${okServer.baseUrl}/api/jobs/${job.id}`);
+    const { job: doneJob } = (await doneRes.json()) as {
+      job: { status: string; cliCommand: string };
+    };
+    assert.equal(doneJob.status, "awaiting_local_cli");
+    assert.match(doneJob.cliCommand, /--agent local-cli --local-cli claude/);
+  } finally {
+    await okServer.handle.close();
+  }
+
+  const redServer = await startTestServer({
+    inspectReport: {
+      repo: "example/proprietary",
+      grade: "red",
+      license: null,
+      defaultBranch: "main",
+      language: "Kotlin",
+      recommendedStrategy: "branch",
+      recommendedTagPattern: null,
+      latestDetectedVersion: "main",
+      detectedPlatforms: ["android-arm64"],
+      workflows: [],
+      notes: ["No tiene una licencia open-source estándar reconocida."],
+    },
+  });
+  try {
+    const res = await fetch(`${redServer.baseUrl}/api/jobs/request-mod`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        repo: "example/proprietary",
+        name: "Custom Mod",
+        featurePrompt: "Try patching a repo with no open source license.",
+        platforms: ["android-arm64"],
+        aiMode: "local-cli",
+      }),
+    });
+    assert.equal(res.status, 202);
+    const { job } = (await res.json()) as { job: { id: string } };
+    await new Promise((r) => setTimeout(r, 50));
+
+    const doneRes = await fetch(`${redServer.baseUrl}/api/jobs/${job.id}`);
+    const { job: doneJob } = (await doneRes.json()) as {
+      job: { status: string; resultReason: string };
+    };
+    assert.equal(doneJob.status, "blocked");
+    assert.match(doneJob.resultReason, /INCOMPATIBLE/);
+  } finally {
+    await redServer.handle.close();
+  }
+});

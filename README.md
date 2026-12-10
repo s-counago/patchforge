@@ -4,8 +4,9 @@ Motor en TypeScript para mantener **mods comunitarios declarativos** encima de r
 
 ## Documentación del proyecto
 
-- `docs/ARCHITECTURE_AND_IDEAS.md` — Visión completa, arquitectura, compliance de IA, modos de fallo, monetización y lecciones de Fase 0–2.
-- `docs/OPEN_DECISIONS.md` — Checklist de decisiones pendientes de producto, técnica, seguridad y negocio antes/durante Fase 3 y 4.
+- `docs/ROADMAP.md` — Estado actual y siguientes pasos ordenados (corto plazo, portal público y Fase 4).
+- `docs/ARCHITECTURE_AND_IDEAS.md` — Visión completa, arquitectura, compliance de IA, modos de fallo, monetización y lecciones de Fase 0–3 + E2E.
+- `docs/OPEN_DECISIONS.md` — Checklist de decisiones pendientes de producto, técnica, seguridad y negocio.
 
 ## Arquitectura del motor
 

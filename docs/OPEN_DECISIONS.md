@@ -8,15 +8,13 @@ Lista viva de decisiones de producto, técnicas y legales que conviene ir cerran
 - [ ] **Nombre definitivo y dominio:** `PatchForge` es provisional. Elegir nombre final (breve, fácil de buscar y sin conflictos de marca).
 - [ ] **Organización / Repo público en GitHub:** decidir si el registro comunitario de mods vive en el mismo repo que el motor/portal o en un repo separado (`patchforge-registry`) para aceptar PRs comunitarios más limpio.
 
-## 2. Alcance exacto de la Fase 3 (Portal Web)
-- [ ] **MVP del portal — ¿qué entra primero?**
-  - *Opción A (más rápida, 0€ de riesgo):* Catálogo público para Normis + Inspector 🟢/🟡/🔴 de repos en vivo + vista de estado/semáforo de cada mod + guía/comando de 1 línea para contribuir mods desde CLI local (`claude`/`codex`/`gemini`) vía PR.
-  - *Opción B (completa con cola):* Todo lo anterior + formulario web *"Pide un mod en la nube"* con cola persistente en SQLite/Postgres + OpenRouter OAuth (PKCE) disparando builds automáticamente.
-- [ ] **Backend de ejecución para la cola web:**
-  - ¿Disparar workflows en **GitHub Actions** vía API (`workflow_dispatch`) desde nuestro backend (coste 0€, tope de concurrencia controlado por cola)?
+## 2. Alcance y evolución de la Fase 3 (Portal Web)
+- [x] **MVP local del portal (DECIDIDO e IMPLEMENTADO):** Catálogo Normi + Inspector 🟢/🟡/🔴 con caché SQLite + Creador Power User (CLI local compliant + OpenRouter BYOK) + Cola FIFO + Semáforo SSE en vivo.
+- [x] **Stack web del MVP (DECIDIDO e IMPLEMENTADO):** Backend Node 24 + TypeScript + SQLite nativo (`node:sqlite`) reutilizando directamente `src/` + frontend ligero sin build step (`web/`).
+- [ ] **Backend de ejecución remoto para la cola en producción:**
+  - ¿Disparar workflows en **GitHub Actions** vía API (`workflow_dispatch`) desde el portal desplegado (coste 0€, tope de concurrencia controlado por cola)?
   - ¿O añadir un worker propio en el VPS (Docker) / sandbox *pay-per-second* (Modal/E2B/Fly) para el paso de creación inicial del mod con IA?
-- [ ] **Stack web concreto:**
-  - Elegir framework del portal (ej. **Next.js**, **Astro + API**, o **Vite/React + Hono/Fastify** con SQLite/Drizzle — todos 100% TypeScript compartiendo directamente `src/schema.ts`, `src/github.ts`, `src/auditor.ts`).
+- [ ] **Evaluación futura de framework frontend:** decidir si el frontend vanilla (`web/`) aguanta bien o si al añadir auth/perfiles/pagos merece migrar la UI a un framework ligero.
 
 ## 3. Distribución y experiencia del Normi
 - [ ] **Auto-updater en Windows para Hex+:**

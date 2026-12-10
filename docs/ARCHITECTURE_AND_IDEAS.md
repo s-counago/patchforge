@@ -101,3 +101,12 @@ Se descarta **Apple (iOS/macOS)** deliberadamente por burocracia, coste de cuent
 3. Un clon `--depth 1` no puede hacer `git apply --3way` porque le falta el *blob* base → hacer un `git fetch --depth 1 origin tag <lastVerifiedTag>` puntual bajo demanda resolvió el conflicto real `v3.6.0 → v3.7.0` a **0 tokens**.
 4. `git apply --3way` deja los cambios en el índice (*staging*), por lo que la extracción del diff debe hacerse contra `HEAD` (`git diff --binary HEAD`).
 5. Diseñar funciones auxiliares desacopladas de structs internos grandes (ej. `append_entry_to_dir` en vez de construir `HistoryDraft` entero en tests) hace que los parches sobrevivan mucho mejor a futuras versiones de upstream.
+
+---
+
+## 9. Lecciones añadidas en Fase 3 y Suite Playwright E2E
+
+1. **SQLite nativo de Node 24 (`node:sqlite`):** permite persistencia real en disco (`.data/patchforge.sqlite`) y pruebas rápidas `:memory:` con cero compilación nativa C++ en Windows.
+2. **Race condition real REST vs. SSE en frontend:** cuando un trabajo usa caché (ej. inspección ya guardada en SQLite), el worker termina en ~1 ms y emite el evento SSE final *antes* de que el cliente termine de parsear la respuesta `202` (`queued`) del `POST`. El estado de trabajos en cliente debe ser **monotónico** (`isStaleUpdate`) para jamás sobrescribir un estado más avanzado con uno anterior.
+3. **E2E verdaderos sin depender de internet ni cuota de GitHub:** inyectar `PATCHFORGE_GITHUB_API_BASE` y `PATCHFORGE_LOCAL_UPSTREAM_ROOT` permite levantar el servidor real sin mocks internos contra un mock HTTP local y un repo Git real en disco, ejecutando los 15 tests (incluyendo Chrome real con Playwright) en ~9 segundos.
+

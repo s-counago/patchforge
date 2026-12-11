@@ -1,4 +1,4 @@
-# Roadmap y Siguientes Pasos — PatchForge
+# Roadmap y Siguientes Pasos — Forgeware
 
 Estado actual del proyecto y plan ordenado hacia la **Vertical Slice E2E** y publicación en Cloudflare.
 

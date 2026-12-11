@@ -1,7 +1,7 @@
 {
   "name": "patchforge",
   "version": "0.1.0",
-  "description": "Living Patches engine: keep community mods on open-source repos automatically rebased, audited, compiled, and distributed.",
+  "description": "Forgeware: keep community mods on open-source repos automatically rebased, audited, compiled, and distributed.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -12,7 +12,9 @@
     "test:e2e:headed": "playwright test --headed",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",
     "cli": "node --experimental-strip-types src/cli.ts",
-    "portal": "node --experimental-strip-types src/web/start.ts"
+    "portal": "node --experimental-strip-types src/web/start.ts",
+    "cf:build": "node --experimental-strip-types scripts/build-catalog-bundle.ts",
+    "cf:deploy": "npm run cf:build && npx wrangler deploy"
   },
   "engines": {
     "node": ">=22.6.0"

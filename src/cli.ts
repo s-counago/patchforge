@@ -6,7 +6,7 @@ import { createMod, syncMod } from "./patcher.ts";
 import { loadModConfig, loadModPatch, loadModState, type TargetPlatform } from "./schema.ts";
 
 function printHelp(): void {
-  console.log(`PatchForge — Living Patches CLI
+  console.log(`Forgeware — Living Open-Source Mods CLI
 
 Uso:
   npm run cli -- inspect <owner/repo> [--json]

@@ -31,6 +31,10 @@ function updateLiveBadge() {
   const el = document.getElementById("live-status-text");
   const activeCount = state.jobs.filter((j) => j.status === "queued" || j.status === "running").length;
   document.getElementById("queue-count").textContent = String(state.jobs.length);
+  if (state.publicMode) {
+    el.textContent = "En vivo · Catálogo público";
+    return;
+  }
   el.textContent = state.sseConnected
     ? `En vivo · Cola activa: ${activeCount}`
     : "Reconectando stream...";
@@ -327,6 +331,16 @@ function renderJobs() {
               : ""
           }
 
+          ${
+            job.issueUrl
+              ? `<div class="actions-row" style="margin-top:10px;">
+                   <a class="btn btn-primary btn-download" href="${escapeHtml(job.issueUrl)}" target="_blank" rel="noreferrer">
+                     Abrir petición comunitaria en GitHub ↗
+                   </a>
+                 </div>`
+              : ""
+          }
+
           <details class="logs">
             <summary>Ver log en vivo (${(job.logs || []).length} eventos)</summary>
             <pre class="log-pre">${escapeHtml(logsText)}</pre>
@@ -494,6 +508,16 @@ document.getElementById("request-mod-form").addEventListener("submit", async (ev
 });
 
 // Boot
-void loadCatalog();
-void loadJobs();
-connectSSE();
+async function boot() {
+  await loadCatalog();
+  if (state.publicMode) {
+    state.sseConnected = true;
+    updateLiveBadge();
+    renderJobs();
+    return;
+  }
+  void loadJobs();
+  connectSSE();
+}
+
+void boot();

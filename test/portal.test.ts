@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import cloudflareWorker from "../src/cloudflare/worker.ts";
 import type { CompatibilityReport, ModReleaseDownload } from "../src/github.ts";
 import type { SyncResult } from "../src/patcher.ts";
 import { createPortalServer } from "../src/web/server.ts";
@@ -108,7 +110,7 @@ test("Portal serves UI, lists real Hex mod catalog with cached release download,
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.match(html, /PatchForge/);
+    assert.match(html, /Forgeware/);
 
     const listRes = await fetch(`${baseUrl}/api/mods`);
     assert.equal(listRes.status, 200);
@@ -318,5 +320,119 @@ test("API security hardening blocks arbitrary localCli, non-JSON Content-Type, c
     assert.equal(res.status, 403);
   } finally {
     await pubSrv.handle.close();
+  }
+});
+
+test("Cloudflare Edge Worker serves public catalog, release download, mod detail, and issue link while blocking sync", async () => {
+  const mockGh = http.createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (pathname === "/repos/s-counago/patchforge/releases/tags/hex-daily-markdown-log-latest") {
+      const feed = {
+        modId: "hex-daily-markdown-log",
+        upstreamTag: "v3.8.1",
+        version: "3.8.1",
+        platform: "windows-x64",
+        fileName: "hex-daily-log-3.8.1-windows-x64.exe",
+        sizeBytes: 123_945_472,
+        sha256: "928c0f5c6f2027f85acd3b0b210d0aab397e7953d98d7e63b0179f1ea2042b95",
+        downloadUrl:
+          "https://github.com/s-counago/patchforge/releases/download/hex-daily-markdown-log-v3.8.1/hex-daily-log-3.8.1-windows-x64.exe",
+        workflowRunUrl: "https://github.com/s-counago/patchforge/actions/runs/48885769743",
+      };
+      res.end(
+        JSON.stringify({
+          tag_name: "hex-daily-markdown-log-latest",
+          html_url: "https://github.com/s-counago/patchforge/releases/tag/hex-daily-markdown-log-v3.8.1",
+          body: `<!-- patchforge-feed: ${JSON.stringify(feed)} -->`,
+          assets: [],
+        }),
+      );
+      return;
+    }
+    if (pathname === "/repos/anomalyco/hex") {
+      res.end(
+        JSON.stringify({
+          full_name: "anomalyco/hex",
+          default_branch: "dev",
+          language: "Rust",
+          archived: false,
+          license: { spdx_id: "MIT" },
+        }),
+      );
+      return;
+    }
+    res.end(JSON.stringify([]));
+  });
+
+  await new Promise<void>((resolve) => mockGh.listen(0, "127.0.0.1", () => resolve()));
+  const apiBase = `http://127.0.0.1:${(mockGh.address() as AddressInfo).port}`;
+  const env = {
+    PATCHFORGE_FORGE_REPO: "s-counago/patchforge",
+    PATCHFORGE_GITHUB_API_BASE: apiBase,
+  };
+
+  try {
+    const healthRes = await cloudflareWorker.fetch(
+      new Request("https://forgeware.sejio.computer/api/health"),
+      env,
+    );
+    assert.equal(healthRes.status, 200);
+    const health = (await healthRes.json()) as { ok: boolean; publicMode: boolean };
+    assert.equal(health.ok, true);
+    assert.equal(health.publicMode, true);
+
+    const modsRes = await cloudflareWorker.fetch(
+      new Request("https://forgeware.sejio.computer/api/mods"),
+      env,
+    );
+    assert.equal(modsRes.status, 200);
+    const modsJson = (await modsRes.json()) as {
+      publicMode: boolean;
+      mods: Array<{ id: string; dir: string; release: { upstreamTag: string } | null }>;
+    };
+    assert.equal(modsJson.publicMode, true);
+    const hex = modsJson.mods.find((m) => m.id === "hex-daily-markdown-log");
+    assert.ok(hex);
+    assert.equal(hex.dir, "mods/anomalyco-hex/daily-markdown-log");
+    assert.equal(hex.release?.upstreamTag, "v3.8.1");
+
+    const syncRes = await cloudflareWorker.fetch(
+      new Request("https://forgeware.sejio.computer/api/jobs/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modId: "hex-daily-markdown-log" }),
+      }),
+      env,
+    );
+    assert.equal(syncRes.status, 403);
+
+    const reqModRes = await cloudflareWorker.fetch(
+      new Request("https://forgeware.sejio.computer/api/jobs/request-mod", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://forgeware.sejio.computer",
+        },
+        body: JSON.stringify({
+          repo: "anomalyco/hex",
+          name: "Silence Discord",
+          featurePrompt: "Mute Discord automatically while dictating on Windows.",
+          platforms: ["windows-x64"],
+          aiMode: "local-cli",
+          localCli: "claude",
+        }),
+      }),
+      env,
+    );
+    assert.equal(reqModRes.status, 202);
+    const reqModJson = (await reqModRes.json()) as {
+      job: { status: string; cliCommand: string; issueUrl: string };
+    };
+    assert.equal(reqModJson.job.status, "awaiting_local_cli");
+    assert.match(reqModJson.job.cliCommand, /cli -- create anomalyco\/hex/);
+    assert.match(reqModJson.job.issueUrl, /github\.com\/s-counago\/patchforge\/issues\/new/);
+  } finally {
+    await new Promise<void>((resolve) => mockGh.close(() => resolve()));
   }
 });

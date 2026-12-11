@@ -52,24 +52,40 @@ export interface CompatibilityReport {
   notes: string[];
 }
 
-function ghApiBase(): string {
-  return (process.env.PATCHFORGE_GITHUB_API_BASE || "https://api.github.com").replace(/\/$/, "");
+export interface GitHubRequestOptions {
+  apiBase?: string;
+  githubToken?: string;
+  forgeRepo?: string;
 }
 
-function ghHeaders(): Record<string, string> {
+function readNodeEnv(key: string): string | undefined {
+  if (typeof process !== "undefined" && process.env) {
+    return process.env[key];
+  }
+  return undefined;
+}
+
+function ghApiBase(opts?: GitHubRequestOptions): string {
+  return (opts?.apiBase || readNodeEnv("PATCHFORGE_GITHUB_API_BASE") || "https://api.github.com").replace(
+    /\/$/,
+    "",
+  );
+}
+
+function ghHeaders(opts?: GitHubRequestOptions): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "patchforge-engine/0.1",
+    "User-Agent": "forgeware-engine/0.1",
   };
-  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  const token = opts?.githubToken || readNodeEnv("GITHUB_TOKEN") || readNodeEnv("GH_TOKEN");
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
   return headers;
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { headers: ghHeaders() });
+async function fetchJson<T>(url: string, opts?: GitHubRequestOptions): Promise<T> {
+  const res = await fetch(url, { headers: ghHeaders(opts) });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`GitHub API ${res.status} for ${url}: ${body.slice(0, 200)}`);
@@ -161,27 +177,33 @@ export async function resolveLatestUpstreamVersion(
   };
 }
 
-export async function inspectRepository(repo: string): Promise<CompatibilityReport> {
+export async function inspectRepository(
+  repo: string,
+  opts?: GitHubRequestOptions,
+): Promise<CompatibilityReport> {
+  const base = ghApiBase(opts);
   const meta = await fetchJson<{
     full_name: string;
     default_branch: string;
     language: string | null;
     archived: boolean;
     license: { spdx_id?: string } | null;
-  }>(`${ghApiBase()}/repos/${repo}`);
+  }>(`${base}/repos/${repo}`, opts);
 
   const [releases, tags, rootEntries, workflowEntries] = await Promise.all([
-    fetchJson<GitHubRelease[]>(`${ghApiBase()}/repos/${repo}/releases?per_page=15`).catch(
+    fetchJson<GitHubRelease[]>(`${base}/repos/${repo}/releases?per_page=15`, opts).catch(
       () => [] as GitHubRelease[],
     ),
-    fetchJson<GitHubTag[]>(`${ghApiBase()}/repos/${repo}/tags?per_page=15`).catch(
+    fetchJson<GitHubTag[]>(`${base}/repos/${repo}/tags?per_page=15`, opts).catch(
       () => [] as GitHubTag[],
     ),
     fetchJson<Array<{ name: string; type: string }>>(
-      `${ghApiBase()}/repos/${repo}/contents`,
+      `${base}/repos/${repo}/contents`,
+      opts,
     ).catch(() => [] as Array<{ name: string; type: string }>),
     fetchJson<Array<{ name: string }>>(
-      `${ghApiBase()}/repos/${repo}/contents/.github/workflows`,
+      `${base}/repos/${repo}/contents/.github/workflows`,
+      opts,
     ).catch(() => [] as Array<{ name: string }>),
   ]);
 
@@ -287,19 +309,22 @@ export async function inspectRepository(repo: string): Promise<CompatibilityRepo
   };
 }
 
-export function forgeRepoSlug(): string {
-  return (process.env.PATCHFORGE_FORGE_REPO || "s-counago/patchforge").trim();
+export function forgeRepoSlug(opts?: GitHubRequestOptions): string {
+  return (opts?.forgeRepo || readNodeEnv("PATCHFORGE_FORGE_REPO") || "s-counago/patchforge").trim();
 }
 
 export async function fetchLatestModRelease(
   modId: string,
-  forgeRepo = forgeRepoSlug(),
+  forgeRepo?: string,
+  opts?: GitHubRequestOptions,
 ): Promise<ModReleaseDownload | null> {
+  const resolvedRepo = forgeRepo || forgeRepoSlug(opts);
   const rollingTag = `${modId}-latest`;
   let rel: GitHubRelease;
   try {
     rel = await fetchJson<GitHubRelease>(
-      `${ghApiBase()}/repos/${forgeRepo}/releases/tags/${encodeURIComponent(rollingTag)}`,
+      `${ghApiBase(opts)}/repos/${resolvedRepo}/releases/tags/${encodeURIComponent(rollingTag)}`,
+      opts,
     );
   } catch {
     return null;

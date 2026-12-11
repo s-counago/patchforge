@@ -1,0 +1,21 @@
+{
+  "name": "forgeware",
+  "main": "src/cloudflare/worker.ts",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "forgeware.sejio.computer",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./web",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "PATCHFORGE_FORGE_REPO": "s-counago/patchforge",
+    "PATCHFORGE_PUBLIC_MODE": "1"
+  }
+}

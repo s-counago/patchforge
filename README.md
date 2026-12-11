@@ -1,6 +1,6 @@
-# PatchForge — Motor de Parches Vivos (Fase 1 + Fase 2)
+# Forgeware — Motor y Catálogo de Software Open-Source Forjado a Medida
 
-Motor en TypeScript para mantener **mods comunitarios declarativos** encima de repositorios open-source (como `anomalyco/hex`), con sincronización automática de releases, auditoría estática de seguridad, *rebase* por IA con *circuit breaker* y compilación gratuita para Windows en GitHub Actions.
+Motor en TypeScript para crear y mantener **mods comunitarios declarativos** encima de repositorios open-source (como `anomalyco/hex`), con sincronización automática de releases, auditoría estática de seguridad, *rebase* por IA con *circuit breaker*, compilación aislada en GitHub Actions y escaparate público en Cloudflare (`https://forgeware.sejio.computer`).
 
 ## Documentación del proyecto
 
@@ -42,6 +42,7 @@ npm run cli -- check mods/anomalyco-hex/daily-markdown-log
 npm run cli -- audit mods/anomalyco-hex/daily-markdown-log
 npm run cli -- sync mods/anomalyco-hex/daily-markdown-log --target-tag v3.8.1 --dry-run
 npm run cli -- create anomalyco/hex --name "Mi Mod" --prompt "Descripción detallada..." --agent local-cli --local-cli claude
+npm run cf:deploy                                          # Empaqueta catálogo y despliega en Cloudflare (forgeware.sejio.computer)
 ```
 
 ## Compilar el `.exe` gratis en GitHub Actions (Fase 2)

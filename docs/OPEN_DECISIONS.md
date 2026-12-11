@@ -1,4 +1,4 @@
-# Decisiones Pendientes — PatchForge
+# Decisiones Pendientes — Forgeware (antes PatchForge)
 
 Lista viva de decisiones de producto, técnicas y legales. Las Fases 0–3 y la vertical slice E2E están en marcha; lo que sigue abierto condiciona la evolución pública y la Fase 4.
 
@@ -7,7 +7,7 @@ Lista viva de decisiones de producto, técnicas y legales. Las Fases 0–3 y la 
 ---
 
 ## 1. Identidad y repositorio
-- [ ] **Nombre definitivo y dominio:** `PatchForge` es provisional. Elegir nombre final (breve, fácil de buscar y sin conflictos de marca).
+- [x] **Nombre definitivo y dominio público (DECIDIDO):** **`Forgeware`**, desplegado públicamente en **`https://forgeware.sejio.computer`** sobre Cloudflare Workers + Static Assets.
 - [x] **Licencia del proyecto (DECIDIDO):** `MIT` (`LICENSE` en la raíz) para facilitar adopción y contribuciones comunitarias en esta etapa inicial (revisable si más adelante se separa un producto B2B).
 - [x] **Repo público en GitHub (HECHO):** `s-counago/patchforge`, público, bajo cuenta personal.
 - [ ] **Organización y registro de mods:** decidir si el proyecto se mueve a una organización con el nombre definitivo, y si el registro comunitario vive en el mismo repo que el motor/portal o en un repo separado (`patchforge-registry`) para aceptar PRs comunitarios más limpio.

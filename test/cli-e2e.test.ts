@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 function runGit(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -188,5 +193,89 @@ test("CLI sync E2E upgrades v3.6.0 mod to v3.7.0 via tier1-3way, exports patched
     assert.equal(secondJson.tierUsed, "tier1-git-apply");
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("CLI create --scaffold-only inspects repo and generates valid mod.yaml, spec.md, and state.json", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "patchforge-cli-create-"));
+  const mockApi = http.createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (pathname === "/repos/anomalyco/hex") {
+      res.end(
+        JSON.stringify({
+          full_name: "anomalyco/hex",
+          default_branch: "dev",
+          language: "Rust",
+          archived: false,
+          license: { spdx_id: "MIT" },
+        }),
+      );
+      return;
+    }
+    if (pathname === "/repos/anomalyco/hex/releases") {
+      res.end(
+        JSON.stringify([
+          {
+            tag_name: "v3.8.1",
+            name: "Hex 3.8.1",
+            draft: false,
+            prerelease: false,
+            published_at: "2026-12-11T03:10:58Z",
+            html_url: "https://github.com/anomalyco/hex/releases/tag/v3.8.1",
+            assets: [{ name: "hex-3.8.1-windows-x64.exe", browser_download_url: "https://example.com/hex.exe" }],
+          },
+        ]),
+      );
+      return;
+    }
+    if (pathname === "/repos/anomalyco/hex/contents") {
+      res.end(JSON.stringify([{ name: "Cargo.toml", type: "file" }]));
+      return;
+    }
+    if (pathname === "/repos/anomalyco/hex/contents/.github/workflows") {
+      res.end(JSON.stringify([{ name: "check-windows.yml" }]));
+      return;
+    }
+    res.end(JSON.stringify([]));
+  });
+
+  await new Promise<void>((resolve) => mockApi.listen(0, "127.0.0.1", () => resolve()));
+  const apiUrl = `http://127.0.0.1:${(mockApi.address() as AddressInfo).port}`;
+
+  try {
+    const targetDir = path.join(outDir, "pause-audio");
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "src/cli.ts",
+        "create",
+        "anomalyco/hex",
+        "--name",
+        "Pause Audio While Dictating",
+        "--prompt",
+        "Pause system media playback automatically when dictation starts and resume on stop.",
+        "--out-dir",
+        targetDir,
+        "--scaffold-only",
+        "--json",
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: { ...process.env, PATCHFORGE_GITHUB_API_BASE: apiUrl },
+      },
+    );
+
+    const parsed = JSON.parse(stdout) as { status: string; modId: string; targetTag: string };
+    assert.equal(parsed.status, "scaffolded");
+    assert.equal(parsed.targetTag, "v3.8.1");
+    assert.ok(fs.existsSync(path.join(targetDir, "mod.yaml")));
+    assert.ok(fs.existsSync(path.join(targetDir, "spec.md")));
+    assert.ok(fs.existsSync(path.join(targetDir, "state.json")));
+  } finally {
+    await new Promise<void>((resolve) => mockApi.close(() => resolve()));
+    fs.rmSync(outDir, { recursive: true, force: true });
   }
 });

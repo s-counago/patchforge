@@ -13,6 +13,17 @@ export interface RebaseContext {
   maxAttempts: number;
 }
 
+export interface CreateContext {
+  checkoutDir: string;
+  upstreamRepo: string;
+  targetTag: string;
+  modName: string;
+  specMarkdown: string;
+  failureOutput: string;
+  attempt: number;
+  maxAttempts: number;
+}
+
 export interface RebaseAttemptResult {
   /** Either a unified diff returned by the LLM or null if the adapter edited files directly in checkoutDir. */
   patchDiff: string | null;
@@ -24,6 +35,7 @@ export interface RebaseAttemptResult {
 export interface AgentAdapter {
   readonly name: string;
   rebasePatch(ctx: RebaseContext): Promise<RebaseAttemptResult>;
+  createPatch?(ctx: CreateContext): Promise<RebaseAttemptResult>;
 }
 
 export class NullAgentAdapter implements AgentAdapter {
@@ -31,6 +43,11 @@ export class NullAgentAdapter implements AgentAdapter {
   async rebasePatch(): Promise<RebaseAttemptResult> {
     throw new Error(
       "Tier 1 (git apply) falló y no hay agente configurado (--agent openrouter o --agent local-cli).",
+    );
+  }
+  async createPatch(): Promise<RebaseAttemptResult> {
+    throw new Error(
+      "Para generar el primer parche de un mod necesitas --agent local-cli o --agent openrouter (o usa --scaffold-only).",
     );
   }
 }
@@ -59,6 +76,83 @@ function buildRebasePrompt(ctx: RebaseContext): string {
     "- Do NOT add network calls, process spawns, or unsafe code.",
     "- Keep the diff minimal and clean.",
   ].join("\n");
+}
+
+function buildCreatePrompt(ctx: CreateContext): string {
+  const parts = [
+    `You are creating a brand-new living open-source mod ("${ctx.modName}") on ${ctx.upstreamRepo} at tag/ref ${ctx.targetTag}.`,
+    `Attempt ${ctx.attempt}/${ctx.maxAttempts}.`,
+    "",
+    "## Mod Specification (spec.md)",
+    ctx.specMarkdown.trim(),
+  ];
+
+  if (ctx.failureOutput.trim().length > 0) {
+    parts.push(
+      "",
+      "## Previous Attempt Failure (Audit or Test Output — FIX THIS)",
+      "```text",
+      ctx.failureOutput.trim().slice(0, 4000),
+      "```",
+    );
+  }
+
+  parts.push(
+    "",
+    "## Strict Rules",
+    "- Implement the exact behavior requested in spec.md cleanly and minimally.",
+    "- Include unit/regression test(s) where the project's test setup allows, so future upstream releases cannot silently break the feature.",
+    "- Do NOT modify dependency manifests or lockfiles (Cargo.toml, Cargo.lock, package.json, go.mod, etc.).",
+    "- Do NOT modify build scripts or CI workflows (build.rs, .github/, Makefile, CMakeLists.txt).",
+    "- Do NOT add network calls, OS process spawns, or unsafe code.",
+  );
+
+  return parts.join("\n");
+}
+
+function collectRepoContextForCreate(checkoutDir: string): string {
+  const ignoredDirs = new Set([".git", "node_modules", "target", "dist", "build", ".next", "vendor"]);
+  const fileList: string[] = [];
+
+  const walk = (dir: string): void => {
+    if (fileList.length >= 140) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (fileList.length >= 140) break;
+      if (entry.name.startsWith(".") && entry.name !== ".cargo") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!ignoredDirs.has(entry.name)) walk(full);
+      } else if (entry.isFile()) {
+        fileList.push(path.relative(checkoutDir, full).replace(/\\/g, "/"));
+      }
+    }
+  };
+  walk(checkoutDir);
+
+  const keyCandidates = [
+    "Cargo.toml",
+    "package.json",
+    "clippy.toml",
+    "src/lib.rs",
+    "src/main.rs",
+    "src/index.ts",
+    "src/main.ts",
+  ];
+  const snippets: string[] = [
+    "### Repository file tree (sample)",
+    "```text",
+    fileList.join("\n"),
+    "```",
+  ];
+  for (const rel of keyCandidates) {
+    const abs = path.join(checkoutDir, rel);
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      const content = fs.readFileSync(abs, "utf8").slice(0, 6000);
+      snippets.push(`### File: ${rel}\n\`\`\`\n${content}\n\`\`\``);
+    }
+  }
+  return snippets.join("\n\n");
 }
 
 function extractDiffBlock(text: string): string {
@@ -164,6 +258,63 @@ export class OpenRouterAdapter implements AgentAdapter {
       summary: `OpenRouter (${this.model}) generó un parche actualizado (~$${estimatedCostUsd}).`,
     };
   }
+
+  async createPatch(ctx: CreateContext): Promise<RebaseAttemptResult> {
+    const prompt = [
+      buildCreatePrompt(ctx),
+      "",
+      collectRepoContextForCreate(ctx.checkoutDir),
+      "",
+      "Return ONLY a single ```diff ... ``` unified git patch (`diff --git a/... b/...`) that applies cleanly with `git apply`.",
+    ].join("\n");
+
+    const response = await fetch(`${this.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.apiKey}`,
+        "HTTP-Referer": "https://patchforge.local",
+        "X-Title": "PatchForge Living Patches",
+      },
+      body: JSON.stringify({
+        model: this.model,
+        temperature: 0.1,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a careful systems engineer creating a minimal, audited open-source patch. Always respond with a valid unified git diff.",
+          },
+          { role: "user", content: prompt },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      throw new Error(`AI API error ${response.status}: ${errText.slice(0, 300)}`);
+    }
+
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const content = payload.choices?.[0]?.message?.content ?? "";
+    const diff = extractDiffBlock(content);
+
+    const promptTokens = payload.usage?.prompt_tokens ?? 5000;
+    const completionTokens = payload.usage?.completion_tokens ?? 2000;
+    const estimatedCostUsd = Number(
+      ((promptTokens / 1_000_000) * 3 + (completionTokens / 1_000_000) * 15).toFixed(4),
+    );
+
+    return {
+      patchDiff: diff,
+      editedInPlace: false,
+      estimatedCostUsd,
+      summary: `OpenRouter (${this.model}) creó el primer parche del mod (~$${estimatedCostUsd}).`,
+    };
+  }
 }
 
 export const ALLOWED_LOCAL_CLIS = ["claude", "codex", "gemini"] as const;
@@ -214,6 +365,29 @@ export class LocalCliAdapter implements AgentAdapter {
       editedInPlace: true,
       estimatedCostUsd: 0,
       summary: `CLI local (${this.command}) actualizó los archivos del mod en el sandbox.`,
+    };
+  }
+
+  async createPatch(ctx: CreateContext): Promise<RebaseAttemptResult> {
+    const prompt = [
+      buildCreatePrompt(ctx),
+      "",
+      "Explore this repository and edit/create the necessary source files directly in the working tree.",
+      "Do NOT commit your changes; leave them uncommitted in the working tree so PatchForge can extract and audit `git diff`.",
+    ].join("\n");
+
+    const args = this.argsTemplate.map((arg) => (arg === "{PROMPT}" ? prompt : arg));
+    execFileSync(this.command, args, {
+      cwd: ctx.checkoutDir,
+      stdio: "inherit",
+      timeout: 8 * 60 * 1000,
+    });
+
+    return {
+      patchDiff: null,
+      editedInPlace: true,
+      estimatedCostUsd: 0,
+      summary: `CLI local (${this.command}) creó el primer parche del mod en el sandbox.`,
     };
   }
 }

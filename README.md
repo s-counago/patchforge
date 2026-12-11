@@ -16,10 +16,11 @@ Motor en TypeScript para mantener **mods comunitarios declarativos** encima de r
 - `src/agent.ts` — Adaptadores *compliant* de agente para Tier 2:
   - `openrouter`: API/OAuth créditos (`OPENROUTER_API_KEY` / `PATCHFORGE_AI_API_KEY`).
   - `local-cli`: invoca tu propio CLI local (`claude`, `codex`, `gemini`) usando tu suscripción local.
-- `src/patcher.ts` — Pipeline en 2 niveles:
-  - **Tier 1 (0 tokens):** `git apply` limpio + fallback `--3way`.
-  - **Tier 2 (IA con circuit breaker):** re-aplica según `spec.md` respetando `budget.maxAttempts` y `budget.maxEstimatedCostUsd`.
-- `src/cli.ts` — Interfaz CLI (`inspect`, `check`, `audit`, `sync`).
+- `src/patcher.ts` — Pipeline de creación (`createMod`) y mantenimiento en 2 niveles (`syncMod`):
+  - **Tier 1 (0 tokens):** `git apply` limpio + fallback `--3way` con fetch puntual del tag base.
+  - **Tier 2 (IA con circuit breaker):** crea o re-aplica según `spec.md` respetando `budget.maxAttempts` y `budget.maxEstimatedCostUsd`.
+- `src/cli.ts` — Interfaz CLI (`inspect`, `check`, `audit`, `sync`, `create`).
+- `src/web/` + `web/` — Portal Web Comunitario (Catálogo con descarga directa de Releases + SHA-256, Inspector 🟢/🟡/🔴 con caché SQLite, Creador Power User y Cola SSE en tiempo real).
 
 ## Primer mod real incluido
 
@@ -34,12 +35,13 @@ npm install
 npm test                                                   # Tests unitarios + API/SQLite + CLI E2E
 npm run test:e2e                                           # Suite Playwright E2E (servidor real + Chrome headless)
 npm run test:e2e:headed                                    # Igual, viendo el navegador abrirse en directo
-npm run test:all                                           # Typecheck + todos los tests (15/15)
+npm run test:all                                           # Typecheck + todos los tests (18/18)
 npm run portal                                             # Arranca el Portal Web en http://127.0.0.1:3737
 npm run cli -- inspect anomalyco/hex
 npm run cli -- check mods/anomalyco-hex/daily-markdown-log
 npm run cli -- audit mods/anomalyco-hex/daily-markdown-log
-npm run cli -- sync mods/anomalyco-hex/daily-markdown-log --target-tag v3.7.0 --dry-run
+npm run cli -- sync mods/anomalyco-hex/daily-markdown-log --target-tag v3.8.1 --dry-run
+npm run cli -- create anomalyco/hex --name "Mi Mod" --prompt "Descripción detallada..." --agent local-cli --local-cli claude
 ```
 
 ## Compilar el `.exe` gratis en GitHub Actions (Fase 2)

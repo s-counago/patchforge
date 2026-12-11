@@ -222,6 +222,7 @@ test("New mod request generates ToS-compliant local CLI command and blocks red r
       job: { status: string; cliCommand: string };
     };
     assert.equal(doneJob.status, "awaiting_local_cli");
+    assert.match(doneJob.cliCommand, /cli -- create anomalyco\/hex/);
     assert.match(doneJob.cliCommand, /--agent local-cli --local-cli claude/);
   } finally {
     await okServer.handle.close();

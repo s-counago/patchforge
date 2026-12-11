@@ -315,12 +315,12 @@ export class BuildQueue extends EventEmitter {
     );
 
     const cliBin = job.localCli || "claude";
-    const modFolder = `mods/${job.upstreamRepo.replace("/", "-")}/${job.modId}`;
-    const safePrompt = (job.featurePrompt ?? "").replace(/"/g, "'");
+    const safePrompt = (job.featurePrompt ?? "").replace(/[\r\n]+/g, " ").replace(/"/g, "'");
+    const platformsArg = (job.platforms || ["windows-x64"]).join(",");
     const compliantCommand =
       job.aiMode === "local-cli"
-        ? `npm run cli -- sync ${modFolder} --agent local-cli --local-cli ${cliBin}`
-        : `OPENROUTER_API_KEY=... npm run cli -- sync ${modFolder} --agent openrouter`;
+        ? `npm run cli -- create ${job.upstreamRepo} --id ${job.modId} --name "${job.modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent local-cli --local-cli ${cliBin}`
+        : `OPENROUTER_API_KEY=... npm run cli -- create ${job.upstreamRepo} --id ${job.modId} --name "${job.modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent openrouter`;
 
     const reason =
       job.aiMode === "local-cli"

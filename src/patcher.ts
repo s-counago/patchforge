@@ -1,11 +1,18 @@
 import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import YAML from "yaml";
 import type { AgentAdapter } from "./agent.ts";
 import { NullAgentAdapter } from "./agent.ts";
 import { auditDiff, type AuditReport } from "./auditor.ts";
-import { resolveLatestUpstreamVersion } from "./github.ts";
 import {
+  inspectRepository,
+  resolveLatestUpstreamVersion,
+  type CompatibilityReport,
+} from "./github.ts";
+import {
+  DEFAULT_AUDIT_POLICY,
+  DEFAULT_BUDGET,
   loadModConfig,
   loadModPatch,
   loadModSpec,
@@ -14,6 +21,8 @@ import {
   saveModState,
   type ModConfig,
   type ModState,
+  type PlatformBuildSpec,
+  type TargetPlatform,
 } from "./schema.ts";
 
 export interface SyncOptions {
@@ -339,5 +348,380 @@ export async function syncMod(opts: SyncOptions): Promise<SyncResult> {
     audit,
     checkoutDir: opts.checkoutOutDir ? checkoutDir : null,
     reason: `Luz verde en ${targetTag} usando ${tierUsed} (${audit.humanSummary})`,
+  };
+}
+
+export interface CreateModOptions {
+  repo: string;
+  name: string;
+  featurePrompt: string;
+  modId?: string;
+  outDir?: string;
+  modsRoot?: string;
+  platforms?: TargetPlatform[];
+  targetTag?: string;
+  upstreamUrlOverride?: string;
+  workRoot?: string;
+  inspectRepoFn?: (repo: string) => Promise<CompatibilityReport>;
+  agent?: AgentAdapter;
+  runTestCommand?: string;
+  scaffoldOnly?: boolean;
+  overwrite?: boolean;
+}
+
+export interface CreateModResult {
+  status: "green" | "scaffolded" | "blocked";
+  modId: string;
+  modDir: string | null;
+  upstreamRepo: string;
+  targetTag: string | null;
+  targetSha: string | null;
+  aiAttempts: number;
+  estimatedCostUsd: number;
+  audit: AuditReport | null;
+  reason: string;
+}
+
+function slugifyId(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "custom-mod"
+  );
+}
+
+function normalizeUpstreamSlug(raw: string): string | null {
+  const trimmed = raw.trim();
+  const urlMatch = /github\.com\/([^/\s]+)\/([^/\s#?]+)/i.exec(trimmed);
+  if (urlMatch?.[1] && urlMatch?.[2]) {
+    return `${urlMatch[1]}/${urlMatch[2].replace(/\.git$/i, "")}`;
+  }
+  if (/^[^/\s]+\/[^/\s]+$/.test(trimmed)) {
+    return trimmed.replace(/\.git$/i, "");
+  }
+  return null;
+}
+
+function defaultPlatformSpec(
+  platform: TargetPlatform,
+  modId: string,
+  repoName: string,
+  language: string | null,
+): PlatformBuildSpec {
+  const lang = (language ?? "").toLowerCase();
+  const ext = platform === "windows-x64" ? ".exe" : platform === "android-arm64" ? ".apk" : "";
+  if (lang === "rust") {
+    return {
+      testCommand: "cargo test --locked --release",
+      buildCommand: "cargo build --locked --release",
+      artifactPath: `target/release/${repoName}${platform === "windows-x64" ? ".exe" : ""}`,
+      outputNamePattern: `${modId}-{version}-${platform}${ext}`,
+    };
+  }
+  return {
+    artifactPath: `dist/${repoName}${ext}`,
+    outputNamePattern: `${modId}-{version}-${platform}${ext}`,
+  };
+}
+
+function buildInitialSpecMarkdown(opts: {
+  name: string;
+  upstreamRepo: string;
+  featurePrompt: string;
+}): string {
+  return [
+    `# Mod: ${opts.name}`,
+    "",
+    "## Upstream",
+    `- **Repositorio:** \`${opts.upstreamRepo}\``,
+    "",
+    "## Objetivo funcional",
+    opts.featurePrompt.trim(),
+    "",
+    "## Restricciones técnicas y de seguridad (obligatorias)",
+    "1. **Cero dependencias nuevas:** NO modificar manifiestos ni lockfiles (`Cargo.toml`, `Cargo.lock`, `package.json`, `go.mod`, etc.).",
+    "2. **Sin efectos laterales peligrosos:** NO añadir llamadas de red, creación de procesos (`Command::new` / `child_process`) ni bloques `unsafe`.",
+    "3. **Sin tocar scripts de build/CI:** NO modificar `build.rs`, `.github/`, `Makefile` ni `CMakeLists.txt`.",
+    "4. **Tests de regresión incluidos:** Incluir pruebas unitarias que fallen si una actualización futura de upstream rompe silenciosamente el comportamiento.",
+    "",
+  ].join("\n");
+}
+
+export async function createMod(opts: CreateModOptions): Promise<CreateModResult> {
+  const cleanRepo = normalizeUpstreamSlug(opts.repo);
+  if (!cleanRepo) {
+    throw new Error("Repositorio inválido. Usa formato owner/repo o URL de GitHub.");
+  }
+  if (!opts.name || opts.name.trim().length < 2) {
+    throw new Error("Indica un nombre para el mod (--name).");
+  }
+  if (!opts.featurePrompt || opts.featurePrompt.trim().length < 10) {
+    throw new Error("Describe la función del mod con al menos 10 caracteres (--prompt).");
+  }
+
+  const inspectFn = opts.inspectRepoFn ?? inspectRepository;
+  const report = await inspectFn(cleanRepo);
+  const repoShort = cleanRepo.split("/")[1] ?? "app";
+  const featureSlug = slugifyId(opts.name);
+  const modId = opts.modId ? slugifyId(opts.modId) : slugifyId(`${repoShort}-${featureSlug}`);
+
+  if (report.grade === "red") {
+    return {
+      status: "blocked",
+      modId,
+      modDir: null,
+      upstreamRepo: cleanRepo,
+      targetTag: report.latestDetectedVersion,
+      targetSha: null,
+      aiAttempts: 0,
+      estimatedCostUsd: 0,
+      audit: null,
+      reason: `Repositorio marcado 🔴 INCOMPATIBLE: ${report.notes.join(" ")}`,
+    };
+  }
+
+  const modsRoot = path.resolve(opts.modsRoot ?? path.join(process.cwd(), "mods"));
+  const modDir = opts.outDir
+    ? path.resolve(opts.outDir)
+    : path.join(modsRoot, cleanRepo.replace("/", "-"), featureSlug);
+
+  if (fs.existsSync(path.join(modDir, "mod.yaml")) && !opts.overwrite) {
+    throw new Error(
+      `Ya existe un mod en ${modDir}. Usa --overwrite o elige otro --out-dir / --name.`,
+    );
+  }
+
+  const validPlatforms: TargetPlatform[] = ["windows-x64", "linux-x64", "android-arm64"];
+  const requestedPlatforms = (
+    opts.platforms && opts.platforms.length > 0
+      ? opts.platforms
+      : report.detectedPlatforms.filter((p): p is TargetPlatform =>
+          (validPlatforms as string[]).includes(p),
+        )
+  );
+  const chosenPlatforms: TargetPlatform[] =
+    requestedPlatforms.length > 0 ? requestedPlatforms : ["windows-x64"];
+
+  const platformsMap: Partial<Record<TargetPlatform, PlatformBuildSpec>> = {};
+  for (const p of chosenPlatforms) {
+    platformsMap[p] = defaultPlatformSpec(p, modId, repoShort, report.language);
+  }
+
+  const config: ModConfig = {
+    schemaVersion: 1,
+    id: modId,
+    name: opts.name.trim(),
+    description: opts.featurePrompt.trim(),
+    upstream: {
+      repo: cleanRepo,
+      strategy: report.recommendedStrategy,
+      ...(report.recommendedTagPattern ? { tagPattern: report.recommendedTagPattern } : {}),
+      ignorePrereleases: true,
+      fallbackBranch: report.defaultBranch || "main",
+    },
+    platforms: platformsMap,
+    auditPolicy: { ...DEFAULT_AUDIT_POLICY },
+    budget: { ...DEFAULT_BUDGET },
+  };
+
+  const specMarkdown = buildInitialSpecMarkdown({
+    name: config.name,
+    upstreamRepo: cleanRepo,
+    featurePrompt: opts.featurePrompt,
+  });
+
+  const targetTag = opts.targetTag ?? report.latestDetectedVersion ?? report.defaultBranch;
+
+  if (opts.scaffoldOnly) {
+    fs.mkdirSync(modDir, { recursive: true });
+    fs.writeFileSync(path.join(modDir, "mod.yaml"), YAML.stringify(config), "utf8");
+    fs.writeFileSync(path.join(modDir, "spec.md"), specMarkdown, "utf8");
+    saveModState(modDir, {
+      lastVerifiedTag: null,
+      lastVerifiedSha: null,
+      lastSyncAt: null,
+      lastSyncTier: null,
+      lastAuditPassed: null,
+      lastAuditSummary: null,
+    });
+    return {
+      status: "scaffolded",
+      modId,
+      modDir,
+      upstreamRepo: cleanRepo,
+      targetTag,
+      targetSha: null,
+      aiAttempts: 0,
+      estimatedCostUsd: 0,
+      audit: null,
+      reason: `Scaffold creado en ${modDir} (mod.yaml + spec.md). Añade patch.diff o ejecuta create con --agent.`,
+    };
+  }
+
+  const agent = opts.agent ?? new NullAgentAdapter();
+  if (agent.name === "none" || typeof agent.createPatch !== "function") {
+    return {
+      status: "blocked",
+      modId,
+      modDir: null,
+      upstreamRepo: cleanRepo,
+      targetTag,
+      targetSha: null,
+      aiAttempts: 0,
+      estimatedCostUsd: 0,
+      audit: null,
+      reason:
+        "Se requiere un agente con soporte de creación (--agent local-cli o --agent openrouter), o pasa --scaffold-only.",
+    };
+  }
+
+  const workRoot = path.resolve(opts.workRoot ?? path.join(process.cwd(), ".work"));
+  const safeTag = targetTag.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const checkoutDir = path.join(workRoot, `create-${modId}-${safeTag}`);
+  const tempPatchFile = path.join(workRoot, `create-${modId}-${safeTag}.patch`);
+  fs.mkdirSync(workRoot, { recursive: true });
+
+  const envUpstreamRoot = process.env.PATCHFORGE_LOCAL_UPSTREAM_ROOT;
+  const repoUrl =
+    opts.upstreamUrlOverride ??
+    (envUpstreamRoot
+      ? path.join(envUpstreamRoot, ...cleanRepo.split("/"))
+      : `https://github.com/${cleanRepo}.git`);
+
+  const { sha: targetSha } = cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir);
+
+  let aiAttempts = 0;
+  let estimatedCostUsd = 0;
+  let lastError = "";
+  let verifiedDiff: string | null = null;
+  let verifiedAudit: AuditReport | null = null;
+
+  try {
+    for (let attempt = 1; attempt <= config.budget.maxAttempts; attempt++) {
+      if (estimatedCostUsd >= config.budget.maxEstimatedCostUsd) {
+        lastError = `Circuit breaker activado: coste estimado ($${estimatedCostUsd.toFixed(4)}) alcanzó el tope ($${config.budget.maxEstimatedCostUsd}).`;
+        break;
+      }
+
+      aiAttempts = attempt;
+      resetWorkingTree(checkoutDir);
+
+      let aiResult;
+      try {
+        aiResult = await agent.createPatch({
+          checkoutDir,
+          upstreamRepo: cleanRepo,
+          targetTag,
+          modName: config.name,
+          specMarkdown,
+          failureOutput: lastError,
+          attempt,
+          maxAttempts: config.budget.maxAttempts,
+        });
+      } catch (err) {
+        lastError = `Agente falló en intento ${attempt}: ${err instanceof Error ? err.message : String(err)}`;
+        continue;
+      }
+
+      estimatedCostUsd = Number((estimatedCostUsd + aiResult.estimatedCostUsd).toFixed(4));
+
+      if (!aiResult.editedInPlace) {
+        if (!aiResult.patchDiff) {
+          lastError = `Agente no devolvió diff en intento ${attempt}.`;
+          continue;
+        }
+        fs.writeFileSync(tempPatchFile, aiResult.patchDiff, "utf8");
+        const applyRes = tryGitApply(checkoutDir, tempPatchFile, false);
+        if (!applyRes.ok) {
+          lastError = `El diff generado (intento ${attempt}) no aplicó con git apply:\n${applyRes.error}`;
+          continue;
+        }
+      }
+
+      const candidateDiff = extractWorkingTreeDiff(checkoutDir);
+      const candidateAudit = auditDiff(candidateDiff, config.auditPolicy);
+      if (!candidateAudit.passed) {
+        lastError = `El parche generado (intento ${attempt}) fue bloqueado por auditoría:\n${candidateAudit.findings
+          .filter((f) => f.severity === "violation")
+          .map((f) => `- [${f.rule}] ${f.file}: ${f.detail}`)
+          .join("\n")}`;
+        continue;
+      }
+
+      if (opts.runTestCommand) {
+        const testRes = runOptionalVerification(checkoutDir, opts.runTestCommand);
+        if (!testRes.ok) {
+          lastError = `El parche generado (intento ${attempt}) falló la verificación (${opts.runTestCommand}):\n${testRes.output}`;
+          continue;
+        }
+      }
+
+      // Round-trip check: ensure extracted diff applies cleanly on a reset tree
+      resetWorkingTree(checkoutDir);
+      fs.writeFileSync(tempPatchFile, candidateDiff, "utf8");
+      const roundTrip = tryGitApply(checkoutDir, tempPatchFile, false);
+      if (!roundTrip.ok) {
+        lastError = `El diff extraído no aplicó en round-trip limpio:\n${roundTrip.error}`;
+        continue;
+      }
+
+      verifiedDiff = candidateDiff;
+      verifiedAudit = candidateAudit;
+      break;
+    }
+  } finally {
+    fs.rmSync(tempPatchFile, { force: true });
+    fs.rmSync(checkoutDir, { recursive: true, force: true });
+  }
+
+  if (!verifiedDiff || !verifiedAudit) {
+    return {
+      status: "blocked",
+      modId,
+      modDir: null,
+      upstreamRepo: cleanRepo,
+      targetTag,
+      targetSha,
+      aiAttempts,
+      estimatedCostUsd,
+      audit: null,
+      reason: lastError || "No se pudo generar un parche válido para el nuevo mod.",
+    };
+  }
+
+  // Lock allowedPaths to the exact files touched by the verified initial patch
+  config.auditPolicy = {
+    ...config.auditPolicy,
+    allowedPaths: verifiedAudit.filesTouched,
+  };
+
+  fs.mkdirSync(modDir, { recursive: true });
+  fs.writeFileSync(path.join(modDir, "mod.yaml"), YAML.stringify(config), "utf8");
+  fs.writeFileSync(path.join(modDir, "spec.md"), specMarkdown, "utf8");
+  saveModPatch(modDir, verifiedDiff);
+  saveModState(modDir, {
+    lastVerifiedTag: targetTag,
+    lastVerifiedSha: targetSha,
+    lastSyncAt: new Date().toISOString(),
+    lastSyncTier: "tier1-git-apply",
+    lastAuditPassed: true,
+    lastAuditSummary: verifiedAudit.humanSummary,
+  });
+
+  return {
+    status: "green",
+    modId,
+    modDir,
+    upstreamRepo: cleanRepo,
+    targetTag,
+    targetSha,
+    aiAttempts,
+    estimatedCostUsd,
+    audit: verifiedAudit,
+    reason: `Mod creado y verificado en ${modDir} sobre ${targetTag} (${verifiedAudit.humanSummary})`,
   };
 }

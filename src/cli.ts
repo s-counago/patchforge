@@ -2,8 +2,8 @@ import path from "node:path";
 import { LocalCliAdapter, NullAgentAdapter, OpenRouterAdapter, type AgentAdapter } from "./agent.ts";
 import { auditDiff } from "./auditor.ts";
 import { inspectRepository, resolveLatestUpstreamVersion } from "./github.ts";
-import { syncMod } from "./patcher.ts";
-import { loadModConfig, loadModPatch, loadModState } from "./schema.ts";
+import { createMod, syncMod } from "./patcher.ts";
+import { loadModConfig, loadModPatch, loadModState, type TargetPlatform } from "./schema.ts";
 
 function printHelp(): void {
   console.log(`PatchForge — Living Patches CLI
@@ -13,15 +13,30 @@ Uso:
   npm run cli -- check <mod-dir> [--json]
   npm run cli -- audit <mod-dir> [--json]
   npm run cli -- sync <mod-dir> [opciones]
+  npm run cli -- create <owner/repo> --name "<Nombre>" --prompt "<Función>" [opciones]
 
 Opciones de sync:
-  --target-tag <tag>       Forzar un tag/rama upstream concreto (ej. v3.7.0)
+  --target-tag <tag>       Forzar un tag/rama upstream concreto (ej. v3.8.1)
   --checkout-out <dir>     Conservar el repo parcheado en <dir> para compilarlo en CI
   --agent <tipo>           none (default) | openrouter | local-cli
-  --local-cli <bin>        CLI local para --agent local-cli (default: claude)
+  --local-cli <bin>        CLI local para --agent local-cli: claude (default) | codex | gemini
   --test-cmd <cmd>         Comando opcional de verificación dentro del checkout
   --dry-run                No sobrescribe patch.diff ni state.json
   --json                   Salida estructurada en JSON (útil para GitHub Actions)
+
+Opciones de create:
+  --name <texto>           Nombre legible del mod (requerido)
+  --prompt <texto>         Descripción detallada de la función a implementar (requerido)
+  --id <mod-id>            ID explícito del mod (opcional)
+  --out-dir <dir>          Carpeta destino (default: mods/<owner-repo>/<slug>)
+  --platforms <lista>      Plataformas separadas por coma (ej. windows-x64,linux-x64)
+  --target-tag <tag>       Forzar un tag/rama concreto
+  --agent <tipo>           local-cli (default) | openrouter | none
+  --local-cli <bin>        claude (default) | codex | gemini
+  --test-cmd <cmd>         Comando opcional de tests para validar antes de guardar
+  --scaffold-only          Generar solo mod.yaml y spec.md sin invocar IA
+  --overwrite              Sobrescribir si la carpeta destino ya existe
+  --json                   Salida estructurada en JSON
 `);
 }
 
@@ -42,8 +57,11 @@ function parseFlags(args: string[]): Record<string, string | boolean> {
   return flags;
 }
 
-function buildAgent(flags: Record<string, string | boolean>): AgentAdapter {
-  const agentKind = typeof flags.agent === "string" ? flags.agent : "none";
+function buildAgent(
+  flags: Record<string, string | boolean>,
+  defaultAgent = "none",
+): AgentAdapter {
+  const agentKind = typeof flags.agent === "string" ? flags.agent : defaultAgent;
   if (agentKind === "none") return new NullAgentAdapter();
   if (agentKind === "openrouter") return new OpenRouterAdapter();
   if (agentKind === "local-cli") {
@@ -172,6 +190,53 @@ async function main(): Promise<void> {
       console.log("");
     }
     if (result.status !== "green") {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (command === "create") {
+    if (!target) {
+      throw new Error('Uso: create <owner/repo> --name "<Nombre>" --prompt "<Función>"');
+    }
+    const name = typeof flags.name === "string" ? flags.name : "";
+    const featurePrompt = typeof flags.prompt === "string" ? flags.prompt : "";
+    const scaffoldOnly = Boolean(flags["scaffold-only"]);
+    const validPlatforms = new Set<TargetPlatform>(["windows-x64", "linux-x64", "android-arm64"]);
+    const platforms =
+      typeof flags.platforms === "string"
+        ? flags.platforms
+            .split(",")
+            .map((s) => s.trim())
+            .filter((p): p is TargetPlatform => validPlatforms.has(p as TargetPlatform))
+        : undefined;
+
+    const result = await createMod({
+      repo: target,
+      name,
+      featurePrompt,
+      modId: typeof flags.id === "string" ? flags.id : undefined,
+      outDir: typeof flags["out-dir"] === "string" ? flags["out-dir"] : undefined,
+      platforms,
+      targetTag: typeof flags["target-tag"] === "string" ? flags["target-tag"] : undefined,
+      agent: scaffoldOnly ? new NullAgentAdapter() : buildAgent(flags, "local-cli"),
+      runTestCommand: typeof flags["test-cmd"] === "string" ? flags["test-cmd"] : undefined,
+      scaffoldOnly,
+      overwrite: Boolean(flags.overwrite),
+    });
+
+    if (asJson) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      const icon =
+        result.status === "green" ? "🟢" : result.status === "scaffolded" ? "🟡" : "🔴";
+      console.log(`\n${icon} Create ${result.status.toUpperCase()} — ${result.modId}`);
+      console.log(`  Upstream: ${result.upstreamRepo} @ ${result.targetTag ?? "N/A"}`);
+      if (result.modDir) console.log(`  Carpeta:  ${result.modDir}`);
+      console.log(`  IA:       ${result.aiAttempts} intento(s), ~$${result.estimatedCostUsd}`);
+      console.log(`  Resumen:  ${result.reason}\n`);
+    }
+    if (result.status === "blocked") {
       process.exitCode = 1;
     }
     return;

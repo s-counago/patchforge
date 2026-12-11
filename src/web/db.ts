@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { CompatibilityReport } from "../github.ts";
+import type { CompatibilityReport, ModReleaseDownload } from "../github.ts";
 
 export type JobKind = "sync_mod" | "request_new_mod";
 export type JobStatus = "queued" | "running" | "awaiting_local_cli" | "green" | "blocked";
@@ -129,6 +129,12 @@ export class PortalDb {
       CREATE TABLE IF NOT EXISTS inspection_cache (
         repo TEXT PRIMARY KEY,
         report_json TEXT NOT NULL,
+        cached_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS release_cache (
+        mod_id TEXT PRIMARY KEY,
+        release_json TEXT,
         cached_at INTEGER NOT NULL
       );
     `);
@@ -261,5 +267,34 @@ export class PortalDb {
         ON CONFLICT(repo) DO UPDATE SET report_json = excluded.report_json, cached_at = excluded.cached_at
       `)
       .run(key, JSON.stringify(report), Date.now());
+  }
+
+  getCachedModRelease(
+    modId: string,
+    hitMaxAgeMs = 5 * 60 * 1000,
+    missMaxAgeMs = 60 * 1000,
+  ): { hit: true; release: ModReleaseDownload | null } | { hit: false } {
+    const key = modId.toLowerCase();
+    const row = this.db
+      .prepare("SELECT release_json, cached_at FROM release_cache WHERE mod_id = ?")
+      .get(key) as { release_json: string | null; cached_at: number } | undefined;
+    if (!row) return { hit: false };
+    const maxAge = row.release_json ? hitMaxAgeMs : missMaxAgeMs;
+    if (Date.now() - row.cached_at > maxAge) return { hit: false };
+    return {
+      hit: true,
+      release: row.release_json ? (JSON.parse(row.release_json) as ModReleaseDownload) : null,
+    };
+  }
+
+  saveCachedModRelease(modId: string, release: ModReleaseDownload | null): void {
+    const key = modId.toLowerCase();
+    this.db
+      .prepare(`
+        INSERT INTO release_cache (mod_id, release_json, cached_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(mod_id) DO UPDATE SET release_json = excluded.release_json, cached_at = excluded.cached_at
+      `)
+      .run(key, release ? JSON.stringify(release) : null, Date.now());
   }
 }

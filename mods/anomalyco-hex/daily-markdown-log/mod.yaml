@@ -16,7 +16,7 @@ upstream:
 platforms:
   windows-x64:
     workflow: .github/workflows/sync-and-build-windows.yml
-    testCommand: "cargo test --locked daily_markdown_log"
+    testCommand: "cargo test --locked --release daily_markdown_log"
     buildCommand: "cargo build --locked --release"
     artifactPath: "target/release/hex.exe"
     outputNamePattern: "hex-daily-log-{version}-windows-x64.exe"

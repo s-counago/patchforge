@@ -3,11 +3,26 @@ import type { ModConfig, UpdateStrategy } from "./schema.ts";
 export interface GitHubRelease {
   tag_name: string;
   name: string | null;
+  body?: string | null;
   draft: boolean;
   prerelease: boolean;
   published_at: string | null;
   html_url: string;
-  assets: Array<{ name: string; browser_download_url: string }>;
+  assets: Array<{ name: string; size?: number; browser_download_url: string }>;
+}
+
+export interface ModReleaseDownload {
+  modId: string;
+  upstreamTag: string;
+  version: string;
+  platform: string;
+  fileName: string;
+  sizeBytes: number | null;
+  sha256: string | null;
+  downloadUrl: string;
+  releaseUrl: string;
+  workflowRunUrl: string | null;
+  builtAt: string | null;
 }
 
 export interface GitHubTag {
@@ -269,5 +284,102 @@ export async function inspectRepository(repo: string): Promise<CompatibilityRepo
     detectedPlatforms: [...detectedPlatforms],
     workflows,
     notes,
+  };
+}
+
+export function forgeRepoSlug(): string {
+  return (process.env.PATCHFORGE_FORGE_REPO || "s-counago/patchforge").trim();
+}
+
+export async function fetchLatestModRelease(
+  modId: string,
+  forgeRepo = forgeRepoSlug(),
+): Promise<ModReleaseDownload | null> {
+  const rollingTag = `${modId}-latest`;
+  let rel: GitHubRelease;
+  try {
+    rel = await fetchJson<GitHubRelease>(
+      `${ghApiBase()}/repos/${forgeRepo}/releases/tags/${encodeURIComponent(rollingTag)}`,
+    );
+  } catch {
+    return null;
+  }
+
+  // 1. Fast path: embedded <!-- patchforge-feed: {...} --> JSON inside the release body (0 extra hops)
+  const embeddedMatch = /<!--\s*patchforge-feed:\s*(\{[\s\S]*?\})\s*-->/.exec(rel.body ?? "");
+  if (embeddedMatch?.[1]) {
+    try {
+      const feed = JSON.parse(embeddedMatch[1]) as Record<string, unknown>;
+      if (typeof feed.downloadUrl === "string" && typeof feed.fileName === "string") {
+        return {
+          modId: typeof feed.modId === "string" ? feed.modId : modId,
+          upstreamTag: typeof feed.upstreamTag === "string" ? feed.upstreamTag : rel.tag_name,
+          version:
+            typeof feed.version === "string"
+              ? feed.version
+              : String(feed.upstreamTag ?? rel.tag_name).replace(/^v/i, ""),
+          platform: typeof feed.platform === "string" ? feed.platform : "windows-x64",
+          fileName: feed.fileName,
+          sizeBytes: typeof feed.sizeBytes === "number" ? feed.sizeBytes : null,
+          sha256: typeof feed.sha256 === "string" ? feed.sha256 : null,
+          downloadUrl: feed.downloadUrl,
+          releaseUrl: rel.html_url,
+          workflowRunUrl: typeof feed.workflowRunUrl === "string" ? feed.workflowRunUrl : null,
+          builtAt: typeof feed.builtAt === "string" ? feed.builtAt : rel.published_at,
+        };
+      }
+    } catch {
+      // Fall through to latest.json asset
+    }
+  }
+
+  // 2. Fallback: fetch attached latest.json asset
+  const latestAsset = rel.assets.find((a) => a.name === "latest.json");
+  if (latestAsset) {
+    try {
+      const res = await fetch(latestAsset.browser_download_url);
+      if (res.ok) {
+        const rawText = (await res.text()).trim();
+        const feed = JSON.parse(rawText) as Record<string, unknown>;
+        if (typeof feed.downloadUrl === "string" && typeof feed.fileName === "string") {
+          return {
+            modId: typeof feed.modId === "string" ? feed.modId : modId,
+            upstreamTag: typeof feed.upstreamTag === "string" ? feed.upstreamTag : rel.tag_name,
+            version:
+              typeof feed.version === "string"
+                ? feed.version
+                : String(feed.upstreamTag ?? rel.tag_name).replace(/^v/i, ""),
+            platform: typeof feed.platform === "string" ? feed.platform : "windows-x64",
+            fileName: feed.fileName,
+            sizeBytes: typeof feed.sizeBytes === "number" ? feed.sizeBytes : null,
+            sha256: typeof feed.sha256 === "string" ? feed.sha256 : null,
+            downloadUrl: feed.downloadUrl,
+            releaseUrl: rel.html_url,
+            workflowRunUrl: typeof feed.workflowRunUrl === "string" ? feed.workflowRunUrl : null,
+            builtAt: typeof feed.builtAt === "string" ? feed.builtAt : rel.published_at,
+          };
+        }
+      }
+    } catch {
+      // Fall through to binary asset inspection
+    }
+  }
+
+  // 3. Direct binary asset fallback
+  const binAsset = rel.assets.find((a) => /\.(exe|apk|appimage|deb|zip)$/i.test(a.name));
+  if (!binAsset) return null;
+
+  return {
+    modId,
+    upstreamTag: rel.tag_name,
+    version: rel.tag_name.replace(/^v/i, ""),
+    platform: binAsset.name.includes("windows") ? "windows-x64" : "unknown",
+    fileName: binAsset.name,
+    sizeBytes: binAsset.size ?? null,
+    sha256: null,
+    downloadUrl: binAsset.browser_download_url,
+    releaseUrl: rel.html_url,
+    workflowRunUrl: null,
+    builtAt: rel.published_at,
   };
 }

@@ -271,6 +271,70 @@ h1 {
   border-left-color: var(--danger);
 }
 
+.download-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  background: var(--accent-dim);
+  border: 1px solid rgba(52, 211, 153, 0.32);
+}
+
+.download-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.btn-download {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none !important;
+}
+
+.build-log-link {
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.sha-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.sha-row code {
+  color: var(--text);
+}
+
+.btn-mini {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.btn-mini:hover {
+  border-color: var(--accent);
+}
+
+.download-pending {
+  font-size: 0.82rem;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px dashed var(--border);
+}
+
 .actions-row {
   display: flex;
   flex-wrap: wrap;

@@ -1,42 +1,47 @@
 # Decisiones Pendientes — PatchForge
 
-Lista viva de decisiones de producto, técnicas y legales que conviene ir cerrando antes o durante la **Fase 3 (Portal Web Comunitario)** y **Fase 4 (Tienda Android / Monetización)**.
+Lista viva de decisiones de producto, técnicas y legales. Las Fases 0–3 y la vertical slice E2E están en marcha; lo que sigue abierto condiciona la evolución pública y la Fase 4.
+
+*Última revisión: 2026-12-11.*
 
 ---
 
 ## 1. Identidad y repositorio
 - [ ] **Nombre definitivo y dominio:** `PatchForge` es provisional. Elegir nombre final (breve, fácil de buscar y sin conflictos de marca).
-- [ ] **Organización / Repo público en GitHub:** decidir si el registro comunitario de mods vive en el mismo repo que el motor/portal o en un repo separado (`patchforge-registry`) para aceptar PRs comunitarios más limpio.
+- [x] **Licencia del proyecto (DECIDIDO):** `MIT` (`LICENSE` en la raíz) para facilitar adopción y contribuciones comunitarias en esta etapa inicial (revisable si más adelante se separa un producto B2B).
+- [x] **Repo público en GitHub (HECHO):** `s-counago/patchforge`, público, bajo cuenta personal.
+- [ ] **Organización y registro de mods:** decidir si el proyecto se mueve a una organización con el nombre definitivo, y si el registro comunitario vive en el mismo repo que el motor/portal o en un repo separado (`patchforge-registry`) para aceptar PRs comunitarios más limpio.
 
-## 2. Alcance y evolución de la Fase 3 (Portal Web)
-- [x] **MVP local del portal (DECIDIDO e IMPLEMENTADO):** Catálogo Normi + Inspector 🟢/🟡/🔴 con caché SQLite + Creador Power User (CLI local compliant + OpenRouter BYOK) + Cola FIFO + Semáforo SSE en vivo.
+## 2. Alcance y evolución de la Fase 3 (Portal Web y Hosting)
+- [x] **MVP local del portal (DECIDIDO e IMPLEMENTADO):** Catálogo Normi con descarga directa + Inspector 🟢/🟡/🔴 con caché SQLite + Creador Power User (`cli create` local compliant + OpenRouter BYOK) + Cola FIFO + Semáforo SSE en vivo.
 - [x] **Stack web del MVP (DECIDIDO e IMPLEMENTADO):** Backend Node 24 + TypeScript + SQLite nativo (`node:sqlite`) reutilizando directamente `src/` + frontend ligero sin build step (`web/`).
-- [ ] **Backend de ejecución remoto para la cola en producción:**
-  - ¿Disparar workflows en **GitHub Actions** vía API (`workflow_dispatch`) desde el portal desplegado (coste 0€, tope de concurrencia controlado por cola)?
-  - ¿O añadir un worker propio en el VPS (Docker) / sandbox *pay-per-second* (Modal/E2B/Fly) para el paso de creación inicial del mod con IA?
-- [ ] **Evaluación futura de framework frontend:** decidir si el frontend vanilla (`web/`) aguanta bien o si al añadir auth/perfiles/pagos merece migrar la UI a un framework ligero.
+- [x] **Hosting público low-volume (DECIDIDO):** usar **Cloudflare** (Pages / Workers, y opcionalmente D1/R2 si crece) para el escaparate público y API ligera, manteniendo **GitHub Actions** únicamente para su uso legítimo open-source (compilar 1 vez por release nueva con logs públicos auditables). Se descarta GitHub Pages y se evita mantener un VPS Linux mientras el volumen sea bajo.
+- [x] **Persistencia del resultado de un sync en CI (DECIDIDO e IMPLEMENTADO):** tras compilar y publicar en verde:
+  - Si `tierUsed` es determinista (`tier1-git-apply` o `tier1-3way`), el job aislado `publish-and-persist` hace commit directo de `state.json` (y `patch.diff` actualizado) a `main`.
+  - Si `tierUsed` es `tier2-ai-rebase`, abre/actualiza una rama + Pull Request automático para revisión humana del parche generado por IA.
+- [x] **Creación del primer parche de un mod nuevo (DECIDIDO e IMPLEMENTADO):** flujo `npm run cli -- create` ejecutado en la máquina del creador (con su propio CLI `claude`/`codex`/`gemini` 100% ToS-compliant o BYOK OpenRouter) + validación automática con `auditor.ts` y comando de tests.
+- [ ] **Receta de build por mod al escalar a más repos:**
+  - Hoy cada plataforma referencia un workflow de confianza en `.github/workflows/` compilado sin permisos de escritura (`contents: read`, `persist-credentials: false`).
+  - Antes de escalar a muchos upstreams distintos, decidir entre perfiles de target curados (`targets/<owner-repo>.yml`) o reutilizar workflows oficiales del upstream.
+- [ ] **Credenciales de IA en la web pública:** evaluar OpenRouter OAuth (PKCE) solo si en el futuro se ofrece generación de parches en la nube; mientras tanto, la creación con IA ocurre en local (`cli create`) y el mantenimiento en CI usa Tier 1 (0 tokens) + clave opcional del repo para Tier 2.
 
 ## 3. Distribución y experiencia del Normi
-- [ ] **Auto-updater en Windows para Hex+:**
-  - Decidir si creamos un segundo parche base ("distribution patch") sobre `src/updater.rs` y `src/updater/windows.rs` para que `Hex+` se actualice solo apuntando a nuestro `latest.json` (sustituyendo la comprobación del certificado de Anomaly por SHA-256 + HTTPS), o si en MVP simplemente se descarga desde el portal / Scoop.
+- [x] **URL estable del feed `latest.json` y esquema de releases (DECIDIDO e IMPLEMENTADO):** cada build publica el Release inmutable `<mod-prefix>-<tag>` y además actualiza un Release rodante por mod (`<modId>-latest`) con su `latest.json` + binario + `SHA256SUMS.txt`. Así cualquier cliente (Catálogo local, Cloudflare o futuro updater) tiene una ruta determinista por `modId`.
+- [x] **Protección frente a auto-sobrescritura en `Hex+` (IMPLEMENTADO):** compilar en Windows con `HEX_LOCAL_BUILD=1` y versión limpia sin `v` para desactivar el auto-updater oficial de Anomaly y evitar que sobrescriba el binario parcheado con la versión sin mod.
+- [ ] **Auto-actualización futura en Windows / Linux:**
+  - Evaluar manifiesto automático de **Scoop / Winget** (0 parches extra) o parche opcional de distribución sobre `src/updater.rs`.
 - [ ] **Windows SmartScreen:**
-  - Asumir el aviso de *"Editor desconocido"* en el MVP comunitario (explicándolo claramente con hash SHA-256 y enlace directo al log público de GitHub Actions para transparencia total).
-  - Definir a partir de qué nivel de usuarios/ingresos merece la pena pagar firma de código (ej. Azure Trusted Signing).
+  - Asumir el aviso de *"Editor desconocido"* en el MVP comunitario mostrando el hash `SHA-256` verificable y enlace directo a la ejecución pública de GitHub Actions.
+  - Definir umbral de usuarios/ingresos para pagar firma de código (ej. Azure Trusted Signing).
 - [ ] **Android y custodia de `keystore` (Fase 4):**
-  - Antes de publicar el primer APK en el repo F-Droid, definir dónde se guarda y respalda cifrada la `keystore` oficial del portal (perderla rompe todas las actualizaciones futuras de los usuarios).
+  - Antes de publicar el primer APK F-Droid (servido desde Cloudflare), definir custodia y backup cifrado de la `keystore` oficial.
 
 ## 4. Seguridad, moderación y legalidad
-- [ ] **Puerta de publicación al catálogo Normi:**
-  - Aunque la auditoría estática (`src/auditor.ts`) bloquee automáticamente red/procesos/`unsafe`/dependencias, ¿se exige revisión humana de un mantenedor del portal antes de listar un mod nuevo para Normis? *(Recomendado: SÍ al inicio).*
-- [ ] **Límites de abuso en la cola pública:**
-  - Login requerido (GitHub OAuth) para encolar trabajos o inspeccionar masivamente, con *rate limit* por usuario para evitar que alguien sature los minutos de GitHub Actions o la cuota de API de GitHub.
-- [ ] **Marcas registradas y licencias:**
-  - Política estándar de naming para evitar problemas de *trademark*: usar nombres claramente diferenciados (ej. `Hex — Community Mod: Daily Log` o `Hex+ (Unofficial Build)`), enlazar siempre al repo/licencia original y permitir *opt-out* rápido si algún autor no quiere aparecer.
-  - Definir qué licencias se aceptan automáticamente en el inspector (`MIT`, `Apache-2.0`, `BSD-*`, `GPL-*`, `MPL-2.0`, etc. — recordando que en GPL hay que publicar siempre el código/diff resultante, cosa que PatchForge ya hace por diseño).
+- [x] **Puerta de publicación al catálogo Normi (ACTIVA):** revisión humana por PR sobre `mods/` + auditoría estática automática en CI (`ci.yml`) + revisión humana también cuando Tier 2 reescribe un parche en CI.
+- [x] **Modo `local-cli` endurecido (DECIDIDO e IMPLEMENTADO):** lista blanca estricta (`claude`, `codex`, `gemini`) tanto en CLI como en servidor, y desactivación completa de trabajos locales cuando `PATCHFORGE_PUBLIC_MODE=1`.
+- [ ] **Límites de abuso en endpoints públicos:** rate-limit en Cloudflare (WAF / Workers) y GitHub OAuth cuando se abra envío directo desde web.
+- [ ] **Marcas registradas y licencias:** mantener nombres diferenciados (`Hex+ (Community Mod)`), enlace visible al upstream y su licencia, y mecanismo rápido de *opt-out* para autores.
 
 ## 5. Escalado a varios mods y monetización
-- [ ] **Combinación de múltiples mods en una misma app ("Packs"):**
-  - Decidir si en V1 es estrictamente **1 mod = 1 build** o si soportamos `pack.yaml` (lista ordenada de 2–3 mods aplicados en secuencia sobre el mismo upstream).
-- [ ] **Monetización y *Revenue Share*:**
-  - Definir cuándo activar suscripciones (ej. al superar X usuarios activos o al necesitar runners propios) y fijar el porcentaje transparente destinado a mantenedores upstream (ej. 20–30%).
-  - Evaluar en paralelo si se empaqueta el motor `src/patcher.ts` + CLI como producto **B2B** para equipos con forks corporativos.
+- [ ] **Packs combinados (`pack.yaml`):** evaluar combinar 2–3 mods compatibles sobre el mismo upstream en un único binario compartido.
+- [ ] **Monetización y *Revenue Share*:** definir cuándo activar suscripciones / builds privados, porcentaje para mantenedores upstream (20–30%) y posible oferta B2B (*Zero-Maintenance Internal Forks*).

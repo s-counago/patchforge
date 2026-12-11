@@ -298,6 +298,36 @@ function startMockGitHubApi(v370Sha: string): Promise<{ server: http.Server; bas
     if (pathname === "/repos/example/closed-app/contents") return json(200, [{ name: "package.json", type: "file" }]);
     if (pathname === "/repos/example/closed-app/contents/.github/workflows") return json(404, {});
 
+    // Rolling release feed for hex-daily-markdown-log-latest on s-counago/patchforge
+    if (pathname === "/repos/s-counago/patchforge/releases/tags/hex-daily-markdown-log-latest") {
+      const feed = {
+        modId: "hex-daily-markdown-log",
+        modName: "Hex+ Auto-Log Diario en Markdown",
+        upstream: "anomalyco/hex",
+        upstreamTag: "v3.7.0",
+        version: "3.7.0",
+        platform: "windows-x64",
+        fileName: "hex-daily-log-3.7.0-windows-x64.exe",
+        sizeBytes: 26_214_400,
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        tierUsed: "tier1-3way",
+        downloadUrl:
+          "https://github.com/s-counago/patchforge/releases/download/hex-daily-markdown-log-v3.7.0/hex-daily-log-3.7.0-windows-x64.exe",
+        workflowRunUrl: "https://github.com/s-counago/patchforge/actions/runs/999888777",
+        builtAt: "2026-12-11T06:30:00Z",
+      };
+      return json(200, {
+        tag_name: "hex-daily-markdown-log-latest",
+        name: "Hex+ Auto-Log Diario en Markdown (latest -> v3.7.0)",
+        body: `Release verificado.\n<!-- patchforge-feed: ${JSON.stringify(feed)} -->`,
+        draft: false,
+        prerelease: true,
+        published_at: "2026-12-11T06:30:00Z",
+        html_url: "https://github.com/s-counago/patchforge/releases/tag/hex-daily-markdown-log-v3.7.0",
+        assets: [],
+      });
+    }
+
     return json(404, { message: `Mock GitHub route not found: ${pathname}` });
   });
 

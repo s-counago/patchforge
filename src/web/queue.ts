@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import { LocalCliAdapter, NullAgentAdapter, OpenRouterAdapter, type AgentAdapter } from "../agent.ts";
+import {
+  LocalCliAdapter,
+  NullAgentAdapter,
+  OpenRouterAdapter,
+  validateLocalCli,
+  type AgentAdapter,
+} from "../agent.ts";
 import { inspectRepository, type CompatibilityReport } from "../github.ts";
 import { syncMod, type SyncOptions, type SyncResult } from "../patcher.ts";
 import { getCatalogModDetail } from "../registry.ts";
@@ -60,6 +66,10 @@ export class BuildQueue extends EventEmitter {
     const now = new Date().toISOString();
     const id = crypto.randomUUID().slice(0, 12);
     const aiMode: JobAiMode = input.aiMode ?? "none";
+    const validatedLocalCli =
+      aiMode === "local-cli" || input.localCli !== undefined
+        ? validateLocalCli(input.localCli)
+        : null;
 
     if (input.ephemeralApiKey) {
       this.ephemeralSecrets.set(id, input.ephemeralApiKey);
@@ -75,7 +85,7 @@ export class BuildQueue extends EventEmitter {
       featurePrompt: null,
       platforms: Object.keys(mod.config.platforms),
       aiMode,
-      localCli: input.localCli?.trim() || null,
+      localCli: validatedLocalCli,
       dryRun: Boolean(input.dryRun),
       status: "queued",
       stage: "queued",
@@ -114,7 +124,7 @@ export class BuildQueue extends EventEmitter {
     const now = new Date().toISOString();
     const id = crypto.randomUUID().slice(0, 12);
     const slug = slugify(`${cleanRepo.split("/")[1] ?? "app"}-${input.name || "custom"}`);
-    const localCli = input.localCli?.trim() || "claude";
+    const localCli = validateLocalCli(input.localCli);
 
     const job: BuildJob = {
       id,

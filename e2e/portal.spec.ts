@@ -22,6 +22,15 @@ test.describe("PatchForge Portal — Suite E2E completa", () => {
     await expect(hexCard).toContainText("sin llamadas de red");
     await expect(hexCard).toContainText("sin dependencias nuevas");
 
+    // Botón de descarga directa .exe + SHA-256 + log público de build
+    const downloadLink = hexCard.getByRole("link", { name: /Descargar \.exe \(v3\.7\.0\)/ });
+    await expect(downloadLink).toBeVisible();
+    await expect(downloadLink).toHaveAttribute("href", /hex-daily-log-3\.7\.0-windows-x64\.exe$/);
+    await expect(hexCard).toContainText("25.0 MB");
+    await expect(hexCard).toContainText("SHA-256:");
+    await expect(hexCard).toContainText("e3b0c44298fc");
+    await expect(hexCard.getByRole("link", { name: /Log de build público/ })).toBeVisible();
+
     // Abrir modal Spec + Diff
     await hexCard.getByRole("button", { name: "Ver Spec y Diff" }).click();
     const modal = page.locator("#mod-modal");

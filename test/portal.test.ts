@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import type { CompatibilityReport } from "../src/github.ts";
+import type { CompatibilityReport, ModReleaseDownload } from "../src/github.ts";
 import type { SyncResult } from "../src/patcher.ts";
 import { createPortalServer } from "../src/web/server.ts";
 
 async function startTestServer(opts?: {
   inspectReport?: CompatibilityReport;
   syncResult?: SyncResult;
+  modRelease?: ModReleaseDownload | null;
+  publicMode?: boolean;
 }) {
   let inspectCalls = 0;
+  let releaseCalls = 0;
 
   const defaultReport: CompatibilityReport = opts?.inspectReport ?? {
     repo: "anomalyco/hex",
@@ -50,14 +53,38 @@ async function startTestServer(opts?: {
     reason: "Luz verde en v3.7.0",
   };
 
+  const defaultRelease: ModReleaseDownload | null =
+    opts?.modRelease !== undefined
+      ? opts.modRelease
+      : {
+          modId: "hex-daily-markdown-log",
+          upstreamTag: "v3.8.1",
+          version: "3.8.1",
+          platform: "windows-x64",
+          fileName: "hex-daily-log-3.8.1-windows-x64.exe",
+          sizeBytes: 28_311_552,
+          sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+          downloadUrl:
+            "https://github.com/s-counago/patchforge/releases/download/hex-daily-markdown-log-v3.8.1/hex-daily-log-3.8.1-windows-x64.exe",
+          releaseUrl:
+            "https://github.com/s-counago/patchforge/releases/tag/hex-daily-markdown-log-v3.8.1",
+          workflowRunUrl: "https://github.com/s-counago/patchforge/actions/runs/123456789",
+          builtAt: "2026-12-11T22:00:00Z",
+        };
+
   const handle = createPortalServer({
     dbPath: ":memory:",
+    publicMode: opts?.publicMode,
     deps: {
       inspectRepoFn: async () => {
         inspectCalls++;
         return defaultReport;
       },
       syncModFn: async () => defaultSync,
+      fetchModReleaseFn: async () => {
+        releaseCalls++;
+        return defaultRelease;
+      },
     },
   });
 
@@ -71,11 +98,12 @@ async function startTestServer(opts?: {
     baseUrl,
     handle,
     getInspectCalls: () => inspectCalls,
+    getReleaseCalls: () => releaseCalls,
   };
 }
 
-test("Portal serves UI, lists real Hex mod catalog, and exposes spec + diff details", async () => {
-  const { baseUrl, handle } = await startTestServer();
+test("Portal serves UI, lists real Hex mod catalog with cached release download, and exposes spec + diff details", async () => {
+  const { baseUrl, handle, getReleaseCalls } = await startTestServer();
   try {
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
@@ -84,18 +112,35 @@ test("Portal serves UI, lists real Hex mod catalog, and exposes spec + diff deta
 
     const listRes = await fetch(`${baseUrl}/api/mods`);
     assert.equal(listRes.status, 200);
-    const listData = (await listRes.json()) as { mods: Array<{ id: string; audit: { passed: boolean } }> };
+    const listData = (await listRes.json()) as {
+      mods: Array<{
+        id: string;
+        audit: { passed: boolean };
+        release: ModReleaseDownload | null;
+      }>;
+    };
     const hexMod = listData.mods.find((m) => m.id === "hex-daily-markdown-log");
     assert.ok(hexMod, "Expected real hex-daily-markdown-log mod in catalog");
     assert.equal(hexMod.audit.passed, true);
+    assert.equal(hexMod.release?.fileName, "hex-daily-log-3.8.1-windows-x64.exe");
+    assert.equal(getReleaseCalls(), 1);
+
+    // Second fetch serves release metadata from SQLite cache
+    await fetch(`${baseUrl}/api/mods`);
+    assert.equal(getReleaseCalls(), 1);
+
+    // Explicit refresh bypasses cache
+    await fetch(`${baseUrl}/api/mods?refresh=1`);
+    assert.equal(getReleaseCalls(), 2);
 
     const detailRes = await fetch(`${baseUrl}/api/mods/hex-daily-markdown-log`);
     assert.equal(detailRes.status, 200);
     const detailData = (await detailRes.json()) as {
-      mod: { specMarkdown: string; patchDiff: string };
+      mod: { specMarkdown: string; patchDiff: string; release: ModReleaseDownload | null };
     };
     assert.match(detailData.mod.specMarkdown, /HexLogs/);
     assert.match(detailData.mod.patchDiff, /daily_markdown_log\.rs/);
+    assert.equal(detailData.mod.release?.upstreamTag, "v3.8.1");
   } finally {
     await handle.close();
   }
@@ -221,5 +266,56 @@ test("New mod request generates ToS-compliant local CLI command and blocks red r
     assert.match(doneJob.resultReason, /INCOMPATIBLE/);
   } finally {
     await redServer.handle.close();
+  }
+});
+
+test("API security hardening blocks arbitrary localCli, non-JSON Content-Type, cross-origin POSTs, and public-mode sync", async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Arbitrary binary in localCli -> 400
+    const badCli = await fetch(`${srv.baseUrl}/api/jobs/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        modId: "hex-daily-markdown-log",
+        aiMode: "local-cli",
+        localCli: "powershell.exe",
+      }),
+    });
+    assert.equal(badCli.status, 400);
+
+    // 2. Form Content-Type -> 415
+    const badCt = await fetch(`${srv.baseUrl}/api/jobs/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: "{}",
+    });
+    assert.equal(badCt.status, 415);
+
+    // 3. Cross-origin browser request -> 403
+    const badOrigin = await fetch(`${srv.baseUrl}/api/jobs/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({ modId: "hex-daily-markdown-log" }),
+    });
+    assert.equal(badOrigin.status, 403);
+  } finally {
+    await srv.handle.close();
+  }
+
+  // 4. Public mode disables server-side sync execution
+  const pubSrv = await startTestServer({ publicMode: true });
+  try {
+    const res = await fetch(`${pubSrv.baseUrl}/api/jobs/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ modId: "hex-daily-markdown-log", dryRun: true }),
+    });
+    assert.equal(res.status, 403);
+  } finally {
+    await pubSrv.handle.close();
   }
 });

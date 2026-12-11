@@ -2,8 +2,8 @@ name: Sync & Build Hex+ (Windows x64)
 
 on:
   schedule:
-    # Comprueba nuevas releases de anomalyco/hex cada día a las 06:00 UTC
-    - cron: "0 6 * * *"
+    # Evita el minuto :00 (alta contención en GitHub Actions)
+    - cron: "23 6 * * *"
   workflow_dispatch:
     inputs:
       mod_dir:
@@ -11,7 +11,7 @@ on:
         default: "mods/anomalyco-hex/daily-markdown-log"
         required: true
       target_tag:
-        description: "Opcional: forzar un tag concreto (ej. v3.7.0). Vacío = último release estable"
+        description: "Opcional: forzar un tag concreto (ej. v3.8.1). Vacío = último release estable"
         default: ""
         required: false
       force_build:
@@ -19,8 +19,9 @@ on:
         type: boolean
         default: true
 
+# Por defecto ningún job que ejecute código upstream o tests tiene permisos de escritura.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check-and-sync:
@@ -28,12 +29,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       needs_build: ${{ steps.plan.outputs.needs_build }}
-      target_tag: ${{ steps.plan.outputs.target_tag }}
       mod_dir: ${{ steps.plan.outputs.mod_dir }}
+      mod_id: ${{ steps.plan.outputs.mod_id }}
+      mod_name: ${{ steps.plan.outputs.mod_name }}
+      upstream_repo: ${{ steps.plan.outputs.upstream_repo }}
+      target_tag: ${{ steps.plan.outputs.target_tag }}
+      clean_version: ${{ steps.plan.outputs.clean_version }}
+      test_cmd: ${{ steps.plan.outputs.test_cmd }}
+      build_cmd: ${{ steps.plan.outputs.build_cmd }}
+      artifact_path: ${{ steps.plan.outputs.artifact_path }}
+      output_file_name: ${{ steps.plan.outputs.output_file_name }}
       audit_summary: ${{ steps.sync.outputs.audit_summary }}
       tier_used: ${{ steps.sync.outputs.tier_used }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -42,28 +53,54 @@ jobs:
 
       - run: npm ci
 
-      - name: Comprobar versión upstream
+      - name: Comprobar versión upstream y leer receta del mod
         id: plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_MOD_DIR: ${{ inputs.mod_dir }}
+          INPUT_TARGET_TAG: ${{ inputs.target_tag }}
+          INPUT_FORCE_BUILD: ${{ inputs.force_build }}
         run: |
-          MOD_DIR="${{ inputs.mod_dir || 'mods/anomalyco-hex/daily-markdown-log' }}"
+          MOD_DIR="${INPUT_MOD_DIR:-mods/anomalyco-hex/daily-markdown-log}"
           CHECK_JSON=$(npm run --silent cli -- check "$MOD_DIR" --json)
           echo "$CHECK_JSON"
-          LATEST_TAG=$(echo "$CHECK_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.latestTag)")
-          UPDATE_AVAIL=$(echo "$CHECK_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.updateAvailable)")
-          TARGET_TAG="${{ inputs.target_tag }}"
-          if [ -z "$TARGET_TAG" ]; then
-            TARGET_TAG="$LATEST_TAG"
-          fi
-          FORCE="${{ inputs.force_build }}"
-          if [ "$UPDATE_AVAIL" = "true" ] || [ "$FORCE" = "true" ] || [ -n "${{ inputs.target_tag }}" ]; then
-            echo "needs_build=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "needs_build=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "target_tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
-          echo "mod_dir=$MOD_DIR" >> "$GITHUB_OUTPUT"
+
+          CHECK_JSON="$CHECK_JSON" MOD_DIR="$MOD_DIR" node --experimental-strip-types - <<'EOF'
+          import fs from "node:fs";
+          import { loadModConfig } from "./src/schema.ts";
+
+          const modDir = process.env.MOD_DIR!;
+          const check = JSON.parse(process.env.CHECK_JSON!);
+          const cfg = loadModConfig(modDir);
+          const win = cfg.platforms["windows-x64"];
+          if (!win) {
+            throw new Error(`El mod ${cfg.id} no define plataforma windows-x64 en mod.yaml`);
+          }
+
+          const inputTag = (process.env.INPUT_TARGET_TAG || "").trim();
+          const targetTag = inputTag || check.latestTag;
+          const cleanVersion = targetTag.replace(/^v/i, "");
+          const force = process.env.INPUT_FORCE_BUILD === "true";
+          const needsBuild = Boolean(check.updateAvailable || force || inputTag);
+          const outName = win.outputNamePattern.replace("{version}", cleanVersion);
+
+          const outPath = process.env.GITHUB_OUTPUT!;
+          const writeOut = (k: string, v: string) => {
+            fs.appendFileSync(outPath, `${k}=${v.replace(/[\r\n]+/g, " ").trim()}\n`);
+          };
+
+          writeOut("needs_build", String(needsBuild));
+          writeOut("mod_dir", modDir);
+          writeOut("mod_id", cfg.id);
+          writeOut("mod_name", cfg.name);
+          writeOut("upstream_repo", cfg.upstream.repo);
+          writeOut("target_tag", targetTag);
+          writeOut("clean_version", cleanVersion);
+          writeOut("test_cmd", win.testCommand ?? "cargo test --locked --release");
+          writeOut("build_cmd", win.buildCommand ?? "cargo build --locked --release");
+          writeOut("artifact_path", win.artifactPath);
+          writeOut("output_file_name", outName);
+          EOF
 
       - name: Sincronizar parche y ejecutar auditoría estática
         id: sync
@@ -81,12 +118,15 @@ jobs:
             --agent "$AGENT_MODE" \
             --json)
           echo "$SYNC_JSON"
-          AUDIT_SUMMARY=$(echo "$SYNC_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.audit?.humanSummary ?? d.reason)")
-          TIER_USED=$(echo "$SYNC_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.tierUsed ?? 'none')")
-          echo "audit_summary=$AUDIT_SUMMARY" >> "$GITHUB_OUTPUT"
-          echo "tier_used=$TIER_USED" >> "$GITHUB_OUTPUT"
+          SYNC_JSON="$SYNC_JSON" node -e '
+            const fs = require("node:fs");
+            const d = JSON.parse(process.env.SYNC_JSON);
+            const summary = String(d.audit?.humanSummary ?? d.reason ?? "").replace(/[\r\n]+/g, " ").trim();
+            const tier = String(d.tierUsed ?? "none").trim();
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `audit_summary=${summary}\ntier_used=${tier}\n`);
+          '
 
-      - name: Subir receta actualizada como artefacto (aislado de firma)
+      - name: Subir receta verificada como artefacto
         if: steps.plan.outputs.needs_build == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -94,16 +134,26 @@ jobs:
           path: ${{ steps.plan.outputs.mod_dir }}
 
   build-windows-x64:
-    name: Compilar y verificar Hex+ (Windows x64)
+    name: Compilar y verificar en sandbox (Windows x64)
     needs: check-and-sync
     if: needs.check-and-sync.outputs.needs_build == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
     env:
+      # Kernels portables (evita instrucciones AVX-512 exclusivas del runner)
       TRANSCRIBE_CMAKE_ARGS: -DGGML_NATIVE=OFF
-      HEX_VERSION: ${{ needs.check-and-sync.outputs.target_tag }}
+      # Versión limpia y flag de build local para que Hex desactive su auto-updater oficial
+      # y no sobrescriba el binario parcheado con una release sin mod.
+      HEX_VERSION: ${{ needs.check-and-sync.outputs.clean_version }}
+      HEX_LOCAL_BUILD: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@v4
         with:
@@ -152,57 +202,188 @@ jobs:
       - name: Ejecutar tests de regresión del mod (anti falso-verde)
         shell: pwsh
         working-directory: patched-hex
-        run: cargo test --locked daily_markdown_log
+        run: ${{ needs.check-and-sync.outputs.test_cmd }}
 
-      - name: Compilar hex.exe release standalone
+      - name: Compilar binario release standalone
         shell: pwsh
         working-directory: patched-hex
-        run: cargo build --locked --release
+        run: ${{ needs.check-and-sync.outputs.build_cmd }}
 
       - name: Empaquetar artefacto, SHA256 y feed latest.json
+        id: package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $modId = "${{ needs.check-and-sync.outputs.mod_id }}"
+          $modName = "${{ needs.check-and-sync.outputs.mod_name }}"
+          $upstream = "${{ needs.check-and-sync.outputs.upstream_repo }}"
           $tag = "${{ needs.check-and-sync.outputs.target_tag }}"
-          $cleanVer = $tag.TrimStart('v')
-          $outName = "hex-daily-log-$cleanVer-windows-x64.exe"
-          Copy-Item "patched-hex/target/release/hex.exe" "dist/$outName"
+          $cleanVer = "${{ needs.check-and-sync.outputs.clean_version }}"
+          $outName = "${{ needs.check-and-sync.outputs.output_file_name }}"
+          $artifactRel = "${{ needs.check-and-sync.outputs.artifact_path }}"
+          $releaseTag = "$modId-$tag"
+          $rollingTag = "$modId-latest"
+          $repoSlug = "${{ github.repository }}"
+          $runUrl = "${{ github.server_url }}/$repoSlug/actions/runs/${{ github.run_id }}"
+          $downloadUrl = "${{ github.server_url }}/$repoSlug/releases/download/$releaseTag/$outName"
+
+          $srcFile = Join-Path "patched-hex" $artifactRel
+          if (-not (Test-Path $srcFile)) {
+            throw "No se encontró el binario compilado en $srcFile"
+          }
+          Copy-Item $srcFile "dist/$outName"
+
+          $sizeBytes = (Get-Item "dist/$outName").Length
           $hash = (Get-FileHash "dist/$outName" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $outName" | Out-File -Encoding ascii "dist/SHA256SUMS.txt"
-          $feed = @{
-            modId = "hex-daily-markdown-log"
-            upstream = "anomalyco/hex"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", "$hash  $outName`n", $utf8NoBom)
+
+          $feed = [ordered]@{
+            modId = $modId
+            modName = $modName
+            upstream = $upstream
             upstreamTag = $tag
+            version = $cleanVer
             platform = "windows-x64"
             fileName = $outName
+            sizeBytes = $sizeBytes
             sha256 = $hash
             tierUsed = "${{ needs.check-and-sync.outputs.tier_used }}"
             auditSummary = "${{ needs.check-and-sync.outputs.audit_summary }}"
+            releaseTag = $releaseTag
+            rollingReleaseTag = $rollingTag
+            downloadUrl = $downloadUrl
+            workflowRunUrl = $runUrl
             builtAt = (Get-Date).ToUniversalTime().ToString("o")
-          } | ConvertTo-Json -Depth 4
-          $feed | Out-File -Encoding utf8 "dist/latest.json"
+          }
+          [System.IO.File]::WriteAllText("$PWD/dist/latest.json", ($feed | ConvertTo-Json -Depth 4) + "`n", $utf8NoBom)
+          Add-Content $env:GITHUB_OUTPUT "sha256=$hash"
 
-      - name: Publicar GitHub Release (distribución gratis)
-        shell: pwsh
+      - name: Subir paquete compilado para publicación aislada
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-windows-x64
+          path: dist/
+
+  publish-and-persist:
+    name: Publicar Release y persistir estado (aislado)
+    needs: [check-and-sync, build-windows-x64]
+    if: needs.check-and-sync.outputs.needs_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-windows-x64
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-mod-recipe
+          path: verified-recipe
+
+      - name: Verificar integridad SHA-256 del artefacto recibido
+        working-directory: dist
+        run: |
+          EXPECTED="${{ needs.build-windows-x64.outputs.sha256 }}"
+          grep -q "^${EXPECTED} " SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Publicar Release inmutable y actualizar feed <modId>-latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MOD_ID: ${{ needs.check-and-sync.outputs.mod_id }}
+          MOD_NAME: ${{ needs.check-and-sync.outputs.mod_name }}
+          UPSTREAM_REPO: ${{ needs.check-and-sync.outputs.upstream_repo }}
+          TARGET_TAG: ${{ needs.check-and-sync.outputs.target_tag }}
+          TIER_USED: ${{ needs.check-and-sync.outputs.tier_used }}
+          AUDIT_SUMMARY: ${{ needs.check-and-sync.outputs.audit_summary }}
+          OUT_FILE: ${{ needs.check-and-sync.outputs.output_file_name }}
+          SHA256: ${{ needs.build-windows-x64.outputs.sha256 }}
         run: |
-          $tag = "${{ needs.check-and-sync.outputs.target_tag }}"
-          $releaseTag = "hex-daily-log-$tag"
-          $notes = @"
-          ## Hex+ Auto-Log Diario en Markdown ($tag)
+          RELEASE_TAG="${MOD_ID}-${TARGET_TAG}"
+          ROLLING_TAG="${MOD_ID}-latest"
+          FEED_ONELINE=$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync("dist/latest.json","utf8"))))')
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
-          - **Upstream:** ``anomalyco/hex@$tag``
-          - **Tier de sincronización:** ``${{ needs.check-and-sync.outputs.tier_used }}``
-          - **Auditoría de seguridad:** ${{ needs.check-and-sync.outputs.audit_summary }}
-          - **Verificación:** ``cargo test --locked daily_markdown_log`` pasado en verde.
+          NOTES=$(cat <<EOF
+          ## ${MOD_NAME} (${TARGET_TAG})
 
-          ### Uso en Windows
-          Ejecuta el binario descargado. Cada dictado completado se guardará automáticamente en:
-          ``%USERPROFILE%\HexLogs\YYYY-MM-DD.md``
-          "@
-          if (gh release view "$releaseTag" 2>$null) {
-            gh release upload "$releaseTag" dist/* --clobber
-          } else {
-            gh release create "$releaseTag" dist/* --title "Hex+ Daily Log ($tag)" --notes "$notes"
-          }
+          - **Upstream:** \`${UPSTREAM_REPO}@${TARGET_TAG}\`
+          - **Plataforma:** \`windows-x64\` (standalone \`.exe\`, auto-updater upstream desactivado)
+          - **Archivo:** \`${OUT_FILE}\`
+          - **SHA-256:** \`${SHA256}\`
+          - **Tier de sincronización:** \`${TIER_USED}\`
+          - **Auditoría estática:** ${AUDIT_SUMMARY}
+          - **Log público de compilación:** [Ver ejecución en GitHub Actions](${RUN_URL})
+
+          <!-- patchforge-feed: ${FEED_ONELINE} -->
+          EOF
+          )
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release edit "$RELEASE_TAG" --title "${MOD_NAME} (${TARGET_TAG})" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --title "${MOD_NAME} (${TARGET_TAG})" \
+              --notes "$NOTES"
+          fi
+
+          # Actualiza el puntero estable <modId>-latest (marcado prerelease para no pisar el badge Latest)
+          if gh release view "$ROLLING_TAG" >/dev/null 2>&1; then
+            gh release upload "$ROLLING_TAG" dist/latest.json dist/SHA256SUMS.txt --clobber
+            gh release edit "$ROLLING_TAG" \
+              --prerelease \
+              --title "${MOD_NAME} (latest -> ${TARGET_TAG})" \
+              --notes "$NOTES"
+          else
+            gh release create "$ROLLING_TAG" dist/latest.json dist/SHA256SUMS.txt \
+              --prerelease \
+              --title "${MOD_NAME} (latest -> ${TARGET_TAG})" \
+              --notes "$NOTES"
+          fi
+
+      - name: Persistir state.json y patch.diff en el repositorio
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MOD_DIR: ${{ needs.check-and-sync.outputs.mod_dir }}
+          MOD_ID: ${{ needs.check-and-sync.outputs.mod_id }}
+          TARGET_TAG: ${{ needs.check-and-sync.outputs.target_tag }}
+          TIER_USED: ${{ needs.check-and-sync.outputs.tier_used }}
+        run: |
+          cp verified-recipe/state.json "${MOD_DIR}/state.json"
+          cp verified-recipe/patch.diff "${MOD_DIR}/patch.diff"
+
+          if [ -z "$(git status --porcelain -- "$MOD_DIR")" ]; then
+            echo "Sin cambios en ${MOD_DIR} (ya estaba sincronizado en ${TARGET_TAG})."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ "$TIER_USED" == tier1-* ]]; then
+            git add "${MOD_DIR}/state.json" "${MOD_DIR}/patch.diff"
+            git commit -m "chore(${MOD_ID}): mark verified on ${TARGET_TAG} (${TIER_USED}) [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          else
+            BRANCH="auto-rebase/${MOD_ID}-${TARGET_TAG}"
+            git checkout -B "$BRANCH"
+            git add "${MOD_DIR}/state.json" "${MOD_DIR}/patch.diff"
+            git commit -m "feat(${MOD_ID}): AI rebase for ${TARGET_TAG} (${TIER_USED})"
+            git push --force origin "HEAD:${BRANCH}"
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "Revisión requerida: ${MOD_ID} rebasado por IA a ${TARGET_TAG}" \
+              --body "Tier 2 (\`${TIER_USED}\`) generó un nuevo parche para \`${TARGET_TAG}\` y compiló en verde. Revisa el diff antes de hacer merge." \
+              || echo "Rama ${BRANCH} subida. Abre el PR manualmente en ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...${BRANCH}"
+          fi

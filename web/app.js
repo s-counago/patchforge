@@ -2,7 +2,13 @@ const state = {
   mods: [],
   jobs: [],
   sseConnected: false,
+  publicMode: false,
 };
+
+function formatSizeMb(sizeBytes) {
+  if (typeof sizeBytes !== "number" || sizeBytes <= 0) return "";
+  return ` · ${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function escapeHtml(text) {
   return String(text ?? "")
@@ -44,6 +50,32 @@ function renderCatalog() {
       const badgeClass = auditOk ? "badge-green" : "badge-red";
       const badgeText = auditOk ? "🟢 Verificado" : "🔴 Bloqueado";
       const tag = mod.state.lastVerifiedTag || "sin sincronizar";
+      const rel = mod.release || null;
+      const shortSha = rel?.sha256 ? `${rel.sha256.slice(0, 12)}…` : null;
+      const downloadSection = rel
+        ? `
+          <div class="download-box">
+            <div class="download-main">
+              <a class="btn btn-primary btn-download" href="${escapeHtml(rel.downloadUrl)}" target="_blank" rel="noreferrer">
+                ⬇ Descargar .exe (${escapeHtml(rel.upstreamTag)})${escapeHtml(formatSizeMb(rel.sizeBytes))}
+              </a>
+              ${
+                rel.workflowRunUrl
+                  ? `<a class="build-log-link" href="${escapeHtml(rel.workflowRunUrl)}" target="_blank" rel="noreferrer">Log de build público ↗</a>`
+                  : `<a class="build-log-link" href="${escapeHtml(rel.releaseUrl)}" target="_blank" rel="noreferrer">Ver Release ↗</a>`
+              }
+            </div>
+            ${
+              rel.sha256
+                ? `<div class="sha-row">
+                     <span>SHA-256: <code>${escapeHtml(shortSha)}</code></span>
+                     <button type="button" class="btn-mini" data-copy-sha="${escapeHtml(rel.sha256)}">Copiar SHA-256</button>
+                   </div>`
+                : ""
+            }
+          </div>
+        `
+        : `<div class="download-pending muted">⏳ Binario Windows pendiente de publicación en GitHub Releases.</div>`;
 
       return `
         <article class="card mod-card">
@@ -65,8 +97,13 @@ function renderCatalog() {
           <div class="audit-box ${auditOk ? "" : "failed"}">
             ${escapeHtml(mod.audit.humanSummary)}
           </div>
+          ${downloadSection}
           <div class="actions-row">
-            <button class="btn btn-primary" data-sync-mod="${escapeHtml(mod.id)}">Sincronizar ahora</button>
+            ${
+              state.publicMode
+                ? ""
+                : `<button class="btn ${rel ? "btn-secondary" : "btn-primary"}" data-sync-mod="${escapeHtml(mod.id)}">Sincronizar ahora</button>`
+            }
             <button class="btn btn-secondary" data-view-mod="${escapeHtml(mod.id)}">Ver Spec y Diff</button>
           </div>
         </article>
@@ -79,6 +116,17 @@ function renderCatalog() {
   });
   grid.querySelectorAll("[data-sync-mod]").forEach((btn) => {
     btn.addEventListener("click", () => triggerModSync(btn.dataset.syncMod));
+  });
+  grid.querySelectorAll("[data-copy-sha]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copySha);
+        btn.textContent = "Copiado ✓";
+        setTimeout(() => (btn.textContent = "Copiar SHA-256"), 1500);
+      } catch {
+        // Ignore clipboard denial
+      }
+    });
   });
 }
 
@@ -330,10 +378,12 @@ function upsertJob(job) {
   renderJobs();
 }
 
-async function loadCatalog() {
-  const res = await fetch("/api/mods");
+async function loadCatalog(forceRefresh = false) {
+  const query = forceRefresh === true ? "?refresh=1" : "";
+  const res = await fetch(`/api/mods${query}`);
   const data = await res.json();
   state.mods = data.mods || [];
+  state.publicMode = Boolean(data.publicMode);
   renderCatalog();
 }
 
@@ -373,7 +423,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
-document.getElementById("btn-refresh-catalog").addEventListener("click", loadCatalog);
+document.getElementById("btn-refresh-catalog").addEventListener("click", () => loadCatalog(true));
 document.getElementById("btn-refresh-jobs").addEventListener("click", loadJobs);
 document.getElementById("modal-close").addEventListener("click", () => {
   document.getElementById("mod-modal").classList.add("hidden");

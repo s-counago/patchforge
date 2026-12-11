@@ -1,16 +1,27 @@
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { inspectRepository, type CompatibilityReport } from "../github.ts";
+import { validateLocalCli } from "../agent.ts";
+import {
+  fetchLatestModRelease,
+  inspectRepository,
+  type CompatibilityReport,
+  type ModReleaseDownload,
+} from "../github.ts";
 import { getCatalogModDetail, listCatalogMods } from "../registry.ts";
 import { PortalDb, type BuildJob, type JobAiMode } from "./db.ts";
 import { BuildQueue, normalizeRepoSlug, type QueueDependencies } from "./queue.ts";
+
+export interface PortalServerDependencies extends QueueDependencies {
+  fetchModReleaseFn?: (modId: string) => Promise<ModReleaseDownload | null>;
+}
 
 export interface PortalServerOptions {
   dbPath?: string;
   modsRoot?: string;
   webRoot?: string;
-  deps?: QueueDependencies;
+  publicMode?: boolean;
+  deps?: PortalServerDependencies;
 }
 
 export interface PortalServerHandle {
@@ -61,6 +72,30 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
+function assertSafePostHeaders(req: IncomingMessage, res: ServerResponse): boolean {
+  const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+  if (!contentType.startsWith("application/json")) {
+    sendJson(res, 415, { error: "Content-Type debe ser application/json." });
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.length > 0) {
+    let originHost = "";
+    try {
+      originHost = new URL(origin).host.toLowerCase();
+    } catch {
+      sendJson(res, 403, { error: "Cabecera Origin inválida." });
+      return false;
+    }
+    const reqHost = String(req.headers.host ?? "").toLowerCase();
+    if (reqHost && originHost !== reqHost) {
+      sendJson(res, 403, { error: "Petición cross-origin bloqueada." });
+      return false;
+    }
+  }
+  return true;
+}
+
 function serveStaticFile(res: ServerResponse, webRoot: string, urlPath: string): boolean {
   const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
   const resolvedRoot = path.resolve(webRoot);
@@ -84,12 +119,28 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
   const dbPath = opts?.dbPath ?? path.join(process.cwd(), ".data", "patchforge.sqlite");
   const modsRoot = opts?.modsRoot ?? path.join(process.cwd(), "mods");
   const webRoot = opts?.webRoot ?? path.join(process.cwd(), "web");
+  const publicMode = opts?.publicMode ?? process.env.PATCHFORGE_PUBLIC_MODE === "1";
   const inspectFn: (repo: string) => Promise<CompatibilityReport> =
     opts?.deps?.inspectRepoFn ?? inspectRepository;
+  const fetchReleaseFn: (modId: string) => Promise<ModReleaseDownload | null> =
+    opts?.deps?.fetchModReleaseFn ?? ((modId: string) => fetchLatestModRelease(modId));
 
   const db = new PortalDb(dbPath);
   const queue = new BuildQueue(db, modsRoot, opts?.deps);
   const sseClients = new Set<ServerResponse>();
+
+  const resolveModRelease = async (
+    modId: string,
+    forceRefresh: boolean,
+  ): Promise<ModReleaseDownload | null> => {
+    if (!forceRefresh) {
+      const cached = db.getCachedModRelease(modId);
+      if (cached.hit) return cached.release;
+    }
+    const fresh = await fetchReleaseFn(modId).catch(() => null);
+    db.saveCachedModRelease(modId, fresh);
+    return fresh;
+  };
 
   const broadcastJob = (job: BuildJob): void => {
     const frame = `event: job\ndata: ${JSON.stringify(job)}\n\n`;
@@ -116,6 +167,7 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
         sendJson(res, 200, {
           ok: true,
           service: "patchforge-portal",
+          publicMode,
           queuedCount,
           runningCount,
           totalMods: listCatalogMods(modsRoot).length,
@@ -138,14 +190,21 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
         return;
       }
 
-      // Catalog list (Normi view)
+      // Catalog list (Normi view + downloadable release metadata)
       if (method === "GET" && pathname === "/api/mods") {
-        const mods = listCatalogMods(modsRoot);
-        sendJson(res, 200, { mods });
+        const forceRefresh = url.searchParams.get("refresh") === "1";
+        const summaries = listCatalogMods(modsRoot);
+        const mods = await Promise.all(
+          summaries.map(async (mod) => ({
+            ...mod,
+            release: await resolveModRelease(mod.id, forceRefresh),
+          })),
+        );
+        sendJson(res, 200, { mods, publicMode });
         return;
       }
 
-      // Single mod detail (spec + patch + audit)
+      // Single mod detail (spec + patch + audit + downloadable release)
       const modMatch = /^\/api\/mods\/([a-z0-9-]+)$/.exec(pathname);
       if (method === "GET" && modMatch?.[1]) {
         const detail = getCatalogModDetail(modsRoot, modMatch[1]);
@@ -153,7 +212,9 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
           sendJson(res, 404, { error: "Mod no encontrado." });
           return;
         }
-        sendJson(res, 200, { mod: detail });
+        const forceRefresh = url.searchParams.get("refresh") === "1";
+        const release = await resolveModRelease(detail.id, forceRefresh);
+        sendJson(res, 200, { mod: { ...detail, release } });
         return;
       }
 
@@ -209,12 +270,22 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
 
       // Enqueue sync for an existing mod
       if (method === "POST" && pathname === "/api/jobs/sync") {
+        if (!assertSafePostHeaders(req, res)) return;
+        if (publicMode) {
+          sendJson(res, 403, {
+            error: "La ejecución de sync en servidor está desactivada en modo público.",
+          });
+          return;
+        }
         const body = await readJsonBody(req);
         const modId = typeof body.modId === "string" ? body.modId : "";
         const targetTag = typeof body.targetTag === "string" ? body.targetTag : undefined;
         const aiMode =
           body.aiMode === "openrouter" || body.aiMode === "local-cli" ? body.aiMode : "none";
-        const localCli = typeof body.localCli === "string" ? body.localCli : undefined;
+        const localCli =
+          body.localCli !== undefined
+            ? validateLocalCli(typeof body.localCli === "string" ? body.localCli : String(body.localCli))
+            : undefined;
         const ephemeralApiKey =
           typeof body.apiKey === "string" && body.apiKey.trim().length > 0
             ? body.apiKey.trim()
@@ -235,6 +306,7 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
 
       // Enqueue new community mod request
       if (method === "POST" && pathname === "/api/jobs/request-mod") {
+        if (!assertSafePostHeaders(req, res)) return;
         const body = await readJsonBody(req);
         const repo = typeof body.repo === "string" ? body.repo : "";
         const name = typeof body.name === "string" ? body.name : "";
@@ -246,7 +318,9 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
           body.aiMode === "openrouter" || body.aiMode === "local-cli"
             ? body.aiMode
             : "local-cli";
-        const localCli = typeof body.localCli === "string" ? body.localCli : "claude";
+        const localCli = validateLocalCli(
+          typeof body.localCli === "string" ? body.localCli : "claude",
+        );
 
         const job = queue.enqueueNewModRequest({
           repo,

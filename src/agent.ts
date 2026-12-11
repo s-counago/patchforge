@@ -166,17 +166,30 @@ export class OpenRouterAdapter implements AgentAdapter {
   }
 }
 
+export const ALLOWED_LOCAL_CLIS = ["claude", "codex", "gemini"] as const;
+export type AllowedLocalCli = (typeof ALLOWED_LOCAL_CLIS)[number];
+
+export function validateLocalCli(raw: string | undefined | null): AllowedLocalCli {
+  const cleaned = (raw ?? "claude").trim();
+  if ((ALLOWED_LOCAL_CLIS as readonly string[]).includes(cleaned)) {
+    return cleaned as AllowedLocalCli;
+  }
+  throw new Error(
+    `CLI local no permitido: "${cleaned}". Solo se admiten: ${ALLOWED_LOCAL_CLIS.join(", ")}.`,
+  );
+}
+
 /**
  * ToS-compliant local CLI adapter: runs the user's own installed CLI (claude, codex, gemini)
  * directly on their machine using their own subscription, editing the sandbox checkout in place.
  */
 export class LocalCliAdapter implements AgentAdapter {
   readonly name: string;
-  private readonly command: string;
+  private readonly command: AllowedLocalCli;
   private readonly argsTemplate: string[];
 
   constructor(opts?: { command?: string; argsTemplate?: string[] }) {
-    this.command = opts?.command ?? process.env.PATCHFORGE_LOCAL_CLI ?? "claude";
+    this.command = validateLocalCli(opts?.command ?? process.env.PATCHFORGE_LOCAL_CLI ?? "claude");
     this.argsTemplate = opts?.argsTemplate ?? ["-p", "{PROMPT}"];
     this.name = `local-cli:${this.command}`;
   }

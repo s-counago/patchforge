@@ -1,4 +1,12 @@
+import {
+  detectPlatformsFromTreeAndFiles,
+  runRepositoryDeepScan,
+  type DeepScanFinding,
+  type DeepScanSummary,
+} from "./inspector.ts";
 import type { ModConfig, UpdateStrategy } from "./schema.ts";
+
+export type { DeepScanFinding, DeepScanSummary };
 
 export interface GitHubRelease {
   tag_name: string;
@@ -50,6 +58,7 @@ export interface CompatibilityReport {
   detectedPlatforms: string[];
   workflows: string[];
   notes: string[];
+  deepScan?: DeepScanSummary;
 }
 
 export interface GitHubRequestOptions {
@@ -177,11 +186,20 @@ export async function resolveLatestUpstreamVersion(
   };
 }
 
+function escalateGrade(
+  current: CompatibilityReport["grade"],
+  target: CompatibilityReport["grade"],
+): CompatibilityReport["grade"] {
+  const rank = { green: 0, yellow: 1, red: 2 } as const;
+  return rank[target] > rank[current] ? target : current;
+}
+
 export async function inspectRepository(
   repo: string,
   opts?: GitHubRequestOptions,
 ): Promise<CompatibilityReport> {
   const base = ghApiBase(opts);
+  const headers = ghHeaders(opts);
   const meta = await fetchJson<{
     full_name: string;
     default_branch: string;
@@ -190,26 +208,23 @@ export async function inspectRepository(
     license: { spdx_id?: string } | null;
   }>(`${base}/repos/${repo}`, opts);
 
-  const [releases, tags, rootEntries, workflowEntries] = await Promise.all([
+  const [releases, tags, scan] = await Promise.all([
     fetchJson<GitHubRelease[]>(`${base}/repos/${repo}/releases?per_page=15`, opts).catch(
       () => [] as GitHubRelease[],
     ),
     fetchJson<GitHubTag[]>(`${base}/repos/${repo}/tags?per_page=15`, opts).catch(
       () => [] as GitHubTag[],
     ),
-    fetchJson<Array<{ name: string; type: string }>>(
-      `${base}/repos/${repo}/contents`,
-      opts,
-    ).catch(() => [] as Array<{ name: string; type: string }>),
-    fetchJson<Array<{ name: string }>>(
-      `${base}/repos/${repo}/contents/.github/workflows`,
-      opts,
-    ).catch(() => [] as Array<{ name: string }>),
+    runRepositoryDeepScan({
+      apiBase: base,
+      repo,
+      defaultBranch: meta.default_branch,
+      headers,
+    }),
   ]);
 
   const notes: string[] = [];
-  const rootNames = new Set(rootEntries.map((e) => e.name.toLowerCase()));
-  const workflows = workflowEntries.map((w) => w.name);
+  const { workflows, deepScan } = scan;
 
   // Detect semver tag pattern vs noisy/mixed releases
   const semverRegex = /^v\d+\.\d+\.\d+$/;
@@ -249,49 +264,106 @@ export async function inspectRepository(
     notes.push(`Sin releases ni tags detectados; se usará la rama '${meta.default_branch}'.`);
   }
 
-  // Detect platforms
-  const detectedPlatforms = new Set<string>();
-  const wfJoined = workflows.join(" ").toLowerCase();
-  const assetJoined = stableReleases
-    .flatMap((r) => r.assets.map((a) => a.name.toLowerCase()))
-    .join(" ");
-
-  if (wfJoined.includes("windows") || assetJoined.includes("windows") || assetJoined.includes(".exe")) {
-    detectedPlatforms.add("windows-x64");
-  }
-  if (wfJoined.includes("linux") || assetJoined.includes("linux") || assetJoined.includes(".deb")) {
-    detectedPlatforms.add("linux-x64");
-  }
-  if (rootNames.has("android") || wfJoined.includes("android") || assetJoined.includes(".apk")) {
-    detectedPlatforms.add("android-arm64");
-  }
-  if (detectedPlatforms.size === 0 && (rootNames.has("cargo.toml") || rootNames.has("package.json"))) {
-    detectedPlatforms.add("windows-x64");
-    detectedPlatforms.add("linux-x64");
-  }
+  // Detect platforms combining tree paths, workflows, release assets, and manifests
+  const releaseAssetNames = stableReleases.flatMap((r) => r.assets.map((a) => a.name));
+  const detectedPlatforms = detectPlatformsFromTreeAndFiles({
+    entries: scan.entries,
+    workflows,
+    assetNames: releaseAssetNames,
+    buildSystems: deepScan.buildSystems,
+    fetchedFiles: scan.fetchedFiles,
+  });
 
   // Compatibility grade
   const license = meta.license?.spdx_id ?? null;
   let grade: CompatibilityReport["grade"] = "green";
 
   if (meta.archived) {
-    grade = "yellow";
+    grade = escalateGrade(grade, "yellow");
     notes.push("El repositorio está archivado (no recibirá actualizaciones upstream).");
   }
   if (!license || license === "NOASSERTION") {
-    grade = "red";
+    grade = escalateGrade(grade, "red");
     notes.push("No tiene una licencia open-source estándar reconocida (riesgo legal al redistribuir).");
   }
   if (workflows.length === 0) {
-    if (grade === "green") grade = "yellow";
+    grade = escalateGrade(grade, "yellow");
     notes.push("No se encontraron workflows en .github/workflows para inferir la receta de build.");
   }
-  if (rootNames.has("google-services.json")) {
-    if (grade === "green") grade = "yellow";
-    notes.push("Detectado google-services.json (puede requerir modo FOSS para compilar en Android sin push).");
+
+  // Apply Deep Scan findings to grade & human-readable notes
+  for (const finding of deepScan.findings) {
+    if (finding.severity === "blocker") {
+      grade = escalateGrade(grade, "red");
+      notes.push(`Bloqueador en ${finding.sourceFile}: ${finding.detail}`);
+    }
   }
-  if (rootNames.has("cargo.toml")) {
+
+  const googleServicesFindings = deepScan.findings.filter(
+    (f) =>
+      f.category === "third-party-sdk" &&
+      (f.name === "google-services.json" || f.name === "GoogleService-Info.plist"),
+  );
+  for (const gs of googleServicesFindings) {
+    grade = escalateGrade(grade, "yellow");
+    notes.push(
+      `Detectado ${gs.sourceFile} (puede requerir modo FOSS para compilar sin servicios propietarios/push).`,
+    );
+  }
+
+  const otherSdkWarnings = deepScan.findings.filter(
+    (f) =>
+      f.category === "third-party-sdk" &&
+      f.severity === "warning" &&
+      f.name !== "google-services.json" &&
+      f.name !== "GoogleService-Info.plist",
+  );
+  if (otherSdkWarnings.length > 0) {
+    grade = escalateGrade(grade, "yellow");
+    const sdkNames = [...new Set(otherSdkWarnings.map((f) => f.name))];
+    notes.push(
+      `SDKs de servicios externos detectados (${sdkNames.join(", ")}): puede requerir variante FOSS o credenciales propias.`,
+    );
+  }
+
+  if (deepScan.ciSecrets.buildRequired.length > 0) {
+    grade = escalateGrade(grade, "yellow");
+    notes.push(
+      `Secretos CI referenciados en pasos de build (${deepScan.ciSecrets.buildRequired.join(", ")}): podrían requerir stubs o flags FOSS.`,
+    );
+  }
+
+  if (deepScan.requiredEnvVars.length > 0) {
+    grade = escalateGrade(grade, "yellow");
+    notes.push(
+      `Variables de backend/SaaS requeridas (${deepScan.requiredEnvVars.join(", ")}): parece una app servidor/SaaS que requiere infraestructura externa en lugar de un cliente autónomo.`,
+    );
+  }
+
+  if (deepScan.findings.some((f) => f.severity === "warning")) {
+    grade = escalateGrade(grade, "yellow");
+  }
+
+  if (deepScan.buildSystems.includes("cargo")) {
     notes.push("Proyecto Rust detectado: compilable en runners públicos de GitHub Actions (Linux y Windows).");
+  }
+  if (
+    deepScan.ciSecrets.releaseOrSigningOnly.length > 0 &&
+    deepScan.ciSecrets.buildRequired.length === 0
+  ) {
+    notes.push(
+      `Secretos CI detectados solo para firma/publicación (${deepScan.ciSecrets.releaseOrSigningOnly.join(", ")}): no bloquean compilaciones FOSS.`,
+    );
+  }
+  if (
+    deepScan.findings.some(
+      (f) =>
+        f.category === "third-party-sdk" &&
+        f.severity === "info" &&
+        f.name.toLowerCase().includes("sentry"),
+    )
+  ) {
+    notes.push("Telemetría Sentry detectada: el DSN suele ser opcional en builds locales/FOSS.");
   }
 
   return {
@@ -303,9 +375,10 @@ export async function inspectRepository(
     recommendedStrategy,
     recommendedTagPattern,
     latestDetectedVersion,
-    detectedPlatforms: [...detectedPlatforms],
+    detectedPlatforms,
     workflows,
     notes,
+    deepScan,
   };
 }
 

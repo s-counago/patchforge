@@ -1,11 +1,19 @@
 {
-  "name": "patchforge",
+  "name": "forgeware",
   "version": "0.1.0",
   "description": "Forgeware: keep community mods on open-source repos automatically rebased, audited, compiled, and distributed.",
   "type": "module",
-  "private": true,
+  "private": false,
+  "bin": {
+    "forgeware": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:e2e": "playwright test",

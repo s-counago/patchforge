@@ -1,5 +1,6 @@
 import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import type { AgentAdapter } from "./agent.ts";
@@ -126,6 +127,11 @@ function runOptionalVerification(checkoutDir: string, command: string): { ok: bo
   }
 }
 
+function isSubpathOrSame(parentDir: string, targetDir: string): boolean {
+  const rel = path.relative(path.resolve(parentDir), path.resolve(targetDir));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 export async function syncMod(opts: SyncOptions): Promise<SyncResult> {
   const modDir = path.resolve(opts.modDir);
   const config: ModConfig = loadModConfig(modDir);
@@ -140,11 +146,15 @@ export async function syncMod(opts: SyncOptions): Promise<SyncResult> {
     targetTag = resolved.tag;
   }
 
-  const workRoot = path.resolve(opts.workRoot ?? path.join(process.cwd(), ".work"));
+  const ownsTempWorkRoot = !opts.workRoot;
+  const workRoot = opts.workRoot
+    ? path.resolve(opts.workRoot)
+    : fs.mkdtempSync(path.join(os.tmpdir(), "forgeware-work-"));
   const safeTag = targetTag.replace(/[^a-zA-Z0-9._-]/g, "_");
   const checkoutDir = opts.checkoutOutDir
     ? path.resolve(opts.checkoutOutDir)
     : path.join(workRoot, `${config.id}-${safeTag}`);
+  const tempPatchFile = path.join(workRoot, `${config.id}-${safeTag}.patch`);
 
   const envUpstreamRoot = process.env.PATCHFORGE_LOCAL_UPSTREAM_ROOT;
   const repoUrl =
@@ -152,157 +162,181 @@ export async function syncMod(opts: SyncOptions): Promise<SyncResult> {
     (envUpstreamRoot
       ? path.join(envUpstreamRoot, ...config.upstream.repo.split("/"))
       : `https://github.com/${config.upstream.repo}.git`);
-  const { sha: targetSha } = cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir);
 
-  const tempPatchFile = path.join(workRoot, `${config.id}-${safeTag}.patch`);
-  fs.mkdirSync(workRoot, { recursive: true });
-  fs.writeFileSync(tempPatchFile, previousPatch, "utf8");
+  try {
+    const { sha: targetSha } = cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir);
 
-  let tierUsed: SyncResult["tierUsed"] = null;
-  let aiAttempts = 0;
-  let estimatedCostUsd = 0;
-  let lastError = "";
+    fs.mkdirSync(workRoot, { recursive: true });
+    fs.writeFileSync(tempPatchFile, previousPatch, "utf8");
 
-  // Tier 1A: Clean deterministic git apply (0 tokens)
-  const cleanApply = tryGitApply(checkoutDir, tempPatchFile, false);
-  if (cleanApply.ok) {
-    tierUsed = "tier1-git-apply";
-  } else {
-    lastError = cleanApply.error;
-    resetWorkingTree(checkoutDir);
+    let tierUsed: SyncResult["tierUsed"] = null;
+    let aiAttempts = 0;
+    let estimatedCostUsd = 0;
+    let lastError = "";
 
-    // Tier 1B: Fetch the previous verified base tag (shallow) so git has the
-    // exact base blobs needed for a real 3-way merge (still 0 tokens!).
-    if (prevState.lastVerifiedTag && prevState.lastVerifiedTag !== targetTag) {
-      try {
-        runGit(checkoutDir, [
-          "fetch",
-          "--depth",
-          "1",
-          "origin",
-          "tag",
-          prevState.lastVerifiedTag,
-        ]);
-      } catch {
-        // Best-effort: fallback still runs even if base ref isn't a tag.
+    // Tier 1A: Clean deterministic git apply (0 tokens)
+    const cleanApply = tryGitApply(checkoutDir, tempPatchFile, false);
+    if (cleanApply.ok) {
+      tierUsed = "tier1-git-apply";
+    } else {
+      lastError = cleanApply.error;
+      resetWorkingTree(checkoutDir);
+
+      // Tier 1B: Fetch the previous verified base tag (shallow) so git has the
+      // exact base blobs needed for a real 3-way merge (still 0 tokens!).
+      if (prevState.lastVerifiedTag && prevState.lastVerifiedTag !== targetTag) {
+        try {
+          runGit(checkoutDir, [
+            "fetch",
+            "--depth",
+            "1",
+            "origin",
+            "tag",
+            prevState.lastVerifiedTag,
+          ]);
+        } catch {
+          // Best-effort: fallback still runs even if base ref isn't a tag.
+        }
+      }
+
+      const threeWayApply = tryGitApply(checkoutDir, tempPatchFile, true);
+      if (threeWayApply.ok) {
+        tierUsed = "tier1-3way";
+      } else {
+        lastError = `${cleanApply.error}\n--- 3-way fallback ---\n${threeWayApply.error}`;
+        resetWorkingTree(checkoutDir);
       }
     }
 
-    const threeWayApply = tryGitApply(checkoutDir, tempPatchFile, true);
-    if (threeWayApply.ok) {
-      tierUsed = "tier1-3way";
-    } else {
-      lastError = `${cleanApply.error}\n--- 3-way fallback ---\n${threeWayApply.error}`;
-      resetWorkingTree(checkoutDir);
+    // If Tier 1 applied cleanly, optionally verify with test command before declaring victory
+    if (tierUsed && opts.runTestCommand) {
+      const testRes = runOptionalVerification(checkoutDir, opts.runTestCommand);
+      if (!testRes.ok) {
+        lastError = `El parche aplicó limpio (${tierUsed}), pero falló la verificación:\n${testRes.output}`;
+        tierUsed = null;
+        resetWorkingTree(checkoutDir);
+      }
     }
-  }
 
-  // If Tier 1 applied cleanly, optionally verify with test command before declaring victory
-  if (tierUsed && opts.runTestCommand) {
-    const testRes = runOptionalVerification(checkoutDir, opts.runTestCommand);
-    if (!testRes.ok) {
-      lastError = `El parche aplicó limpio (${tierUsed}), pero falló la verificación:\n${testRes.output}`;
-      tierUsed = null;
-      resetWorkingTree(checkoutDir);
-    }
-  }
+    // Tier 2: AI Rebase with strict circuit breaker (maxAttempts & maxEstimatedCostUsd)
+    if (!tierUsed && agent.name !== "none") {
+      for (let attempt = 1; attempt <= config.budget.maxAttempts; attempt++) {
+        if (estimatedCostUsd >= config.budget.maxEstimatedCostUsd) {
+          lastError = `Circuit breaker activado: coste estimado ($${estimatedCostUsd.toFixed(4)}) alcanzó el tope ($${config.budget.maxEstimatedCostUsd}).`;
+          break;
+        }
 
-  // Tier 2: AI Rebase with strict circuit breaker (maxAttempts & maxEstimatedCostUsd)
-  if (!tierUsed && agent.name !== "none") {
-    for (let attempt = 1; attempt <= config.budget.maxAttempts; attempt++) {
-      if (estimatedCostUsd >= config.budget.maxEstimatedCostUsd) {
-        lastError = `Circuit breaker activado: coste estimado ($${estimatedCostUsd.toFixed(4)}) alcanzó el tope ($${config.budget.maxEstimatedCostUsd}).`;
+        aiAttempts = attempt;
+        resetWorkingTree(checkoutDir);
+
+        let aiResult;
+        try {
+          aiResult = await agent.rebasePatch({
+            checkoutDir,
+            upstreamRepo: config.upstream.repo,
+            targetTag,
+            specMarkdown: spec,
+            previousPatch,
+            failureOutput: lastError,
+            attempt,
+            maxAttempts: config.budget.maxAttempts,
+          });
+        } catch (err) {
+          lastError = `Agente falló en intento ${attempt}: ${err instanceof Error ? err.message : String(err)}`;
+          continue;
+        }
+
+        estimatedCostUsd = Number((estimatedCostUsd + aiResult.estimatedCostUsd).toFixed(4));
+
+        if (!aiResult.editedInPlace) {
+          if (!aiResult.patchDiff) {
+            lastError = `Agente no devolvió diff en intento ${attempt}.`;
+            continue;
+          }
+          fs.writeFileSync(tempPatchFile, aiResult.patchDiff, "utf8");
+          const applyAttempt = tryGitApply(checkoutDir, tempPatchFile, false);
+          if (!applyAttempt.ok) {
+            lastError = `El diff del agente (intento ${attempt}) no aplicó:\n${applyAttempt.error}`;
+            continue;
+          }
+        }
+
+        const candidateDiff = extractWorkingTreeDiff(checkoutDir);
+        const candidateAudit = auditDiff(candidateDiff, config.auditPolicy);
+        if (!candidateAudit.passed) {
+          lastError = `El parche del agente (intento ${attempt}) fue bloqueado por auditoría:\n${candidateAudit.findings
+            .filter((f) => f.severity === "violation")
+            .map((f) => `- [${f.rule}] ${f.file}: ${f.detail}`)
+            .join("\n")}`;
+          continue;
+        }
+
+        if (opts.runTestCommand) {
+          const testRes = runOptionalVerification(checkoutDir, opts.runTestCommand);
+          if (!testRes.ok) {
+            lastError = `El parche del agente (intento ${attempt}) falló los tests:\n${testRes.output}`;
+            continue;
+          }
+        }
+
+        tierUsed = "tier2-ai-rebase";
         break;
       }
-
-      aiAttempts = attempt;
-      resetWorkingTree(checkoutDir);
-
-      let aiResult;
-      try {
-        aiResult = await agent.rebasePatch({
-          checkoutDir,
-          upstreamRepo: config.upstream.repo,
-          targetTag,
-          specMarkdown: spec,
-          previousPatch,
-          failureOutput: lastError,
-          attempt,
-          maxAttempts: config.budget.maxAttempts,
-        });
-      } catch (err) {
-        lastError = `Agente falló en intento ${attempt}: ${err instanceof Error ? err.message : String(err)}`;
-        continue;
-      }
-
-      estimatedCostUsd = Number((estimatedCostUsd + aiResult.estimatedCostUsd).toFixed(4));
-
-      if (!aiResult.editedInPlace) {
-        if (!aiResult.patchDiff) {
-          lastError = `Agente no devolvió diff en intento ${attempt}.`;
-          continue;
-        }
-        fs.writeFileSync(tempPatchFile, aiResult.patchDiff, "utf8");
-        const applyAttempt = tryGitApply(checkoutDir, tempPatchFile, false);
-        if (!applyAttempt.ok) {
-          lastError = `El diff del agente (intento ${attempt}) no aplicó:\n${applyAttempt.error}`;
-          continue;
-        }
-      }
-
-      const candidateDiff = extractWorkingTreeDiff(checkoutDir);
-      const candidateAudit = auditDiff(candidateDiff, config.auditPolicy);
-      if (!candidateAudit.passed) {
-        lastError = `El parche del agente (intento ${attempt}) fue bloqueado por auditoría:\n${candidateAudit.findings
-          .filter((f) => f.severity === "violation")
-          .map((f) => `- [${f.rule}] ${f.file}: ${f.detail}`)
-          .join("\n")}`;
-        continue;
-      }
-
-      if (opts.runTestCommand) {
-        const testRes = runOptionalVerification(checkoutDir, opts.runTestCommand);
-        if (!testRes.ok) {
-          lastError = `El parche del agente (intento ${attempt}) falló los tests:\n${testRes.output}`;
-          continue;
-        }
-      }
-
-      tierUsed = "tier2-ai-rebase";
-      break;
     }
-  }
 
-  fs.rmSync(tempPatchFile, { force: true });
-
-  if (!tierUsed) {
-    if (!opts.checkoutOutDir) {
-      fs.rmSync(checkoutDir, { recursive: true, force: true });
+    if (!tierUsed) {
+      return {
+        status: "blocked",
+        modId: config.id,
+        upstreamRepo: config.upstream.repo,
+        targetTag,
+        targetSha,
+        tierUsed: null,
+        aiAttempts,
+        estimatedCostUsd,
+        audit: null,
+        checkoutDir: opts.checkoutOutDir ? checkoutDir : null,
+        reason: lastError || "No se pudo aplicar ni rebasar el parche.",
+      };
     }
+
+    const finalDiff = extractWorkingTreeDiff(checkoutDir);
+    const audit = auditDiff(finalDiff, config.auditPolicy);
+
+    if (!audit.passed) {
+      return {
+        status: "blocked",
+        modId: config.id,
+        upstreamRepo: config.upstream.repo,
+        targetTag,
+        targetSha,
+        tierUsed,
+        aiAttempts,
+        estimatedCostUsd,
+        audit,
+        checkoutDir: opts.checkoutOutDir ? checkoutDir : null,
+        reason: `Auditoría de seguridad bloqueó el parche: ${audit.humanSummary}`,
+      };
+    }
+
+    if (!opts.dryRun) {
+      if (tierUsed !== "tier1-git-apply") {
+        saveModPatch(modDir, finalDiff);
+      }
+      const nextState: ModState = {
+        ...prevState,
+        lastVerifiedTag: targetTag,
+        lastVerifiedSha: targetSha,
+        lastSyncAt: new Date().toISOString(),
+        lastSyncTier: tierUsed,
+        lastAuditPassed: audit.passed,
+        lastAuditSummary: audit.humanSummary,
+      };
+      saveModState(modDir, nextState);
+    }
+
     return {
-      status: "blocked",
-      modId: config.id,
-      upstreamRepo: config.upstream.repo,
-      targetTag,
-      targetSha,
-      tierUsed: null,
-      aiAttempts,
-      estimatedCostUsd,
-      audit: null,
-      checkoutDir: opts.checkoutOutDir ? checkoutDir : null,
-      reason: lastError || "No se pudo aplicar ni rebasar el parche.",
-    };
-  }
-
-  const finalDiff = extractWorkingTreeDiff(checkoutDir);
-  const audit = auditDiff(finalDiff, config.auditPolicy);
-
-  if (!audit.passed) {
-    if (!opts.checkoutOutDir) {
-      fs.rmSync(checkoutDir, { recursive: true, force: true });
-    }
-    return {
-      status: "blocked",
+      status: "green",
       modId: config.id,
       upstreamRepo: config.upstream.repo,
       targetTag,
@@ -312,43 +346,20 @@ export async function syncMod(opts: SyncOptions): Promise<SyncResult> {
       estimatedCostUsd,
       audit,
       checkoutDir: opts.checkoutOutDir ? checkoutDir : null,
-      reason: `Auditoría de seguridad bloqueó el parche: ${audit.humanSummary}`,
+      reason: `Luz verde en ${targetTag} usando ${tierUsed} (${audit.humanSummary})`,
     };
-  }
-
-  if (!opts.dryRun) {
-    if (tierUsed !== "tier1-git-apply") {
-      saveModPatch(modDir, finalDiff);
+  } finally {
+    fs.rmSync(tempPatchFile, { force: true });
+    if (!opts.checkoutOutDir) {
+      fs.rmSync(checkoutDir, { recursive: true, force: true });
     }
-    const nextState: ModState = {
-      ...prevState,
-      lastVerifiedTag: targetTag,
-      lastVerifiedSha: targetSha,
-      lastSyncAt: new Date().toISOString(),
-      lastSyncTier: tierUsed,
-      lastAuditPassed: audit.passed,
-      lastAuditSummary: audit.humanSummary,
-    };
-    saveModState(modDir, nextState);
+    if (
+      ownsTempWorkRoot &&
+      (!opts.checkoutOutDir || !isSubpathOrSame(workRoot, checkoutDir))
+    ) {
+      fs.rmSync(workRoot, { recursive: true, force: true });
+    }
   }
-
-  if (!opts.checkoutOutDir) {
-    fs.rmSync(checkoutDir, { recursive: true, force: true });
-  }
-
-  return {
-    status: "green",
-    modId: config.id,
-    upstreamRepo: config.upstream.repo,
-    targetTag,
-    targetSha,
-    tierUsed,
-    aiAttempts,
-    estimatedCostUsd,
-    audit,
-    checkoutDir: opts.checkoutOutDir ? checkoutDir : null,
-    reason: `Luz verde en ${targetTag} usando ${tierUsed} (${audit.humanSummary})`,
-  };
 }
 
 export interface CreateModOptions {
@@ -579,7 +590,10 @@ export async function createMod(opts: CreateModOptions): Promise<CreateModResult
     };
   }
 
-  const workRoot = path.resolve(opts.workRoot ?? path.join(process.cwd(), ".work"));
+  const ownsTempWorkRoot = !opts.workRoot;
+  const workRoot = opts.workRoot
+    ? path.resolve(opts.workRoot)
+    : fs.mkdtempSync(path.join(os.tmpdir(), "forgeware-work-"));
   const safeTag = targetTag.replace(/[^a-zA-Z0-9._-]/g, "_");
   const checkoutDir = path.join(workRoot, `create-${modId}-${safeTag}`);
   const tempPatchFile = path.join(workRoot, `create-${modId}-${safeTag}.patch`);
@@ -592,8 +606,7 @@ export async function createMod(opts: CreateModOptions): Promise<CreateModResult
       ? path.join(envUpstreamRoot, ...cleanRepo.split("/"))
       : `https://github.com/${cleanRepo}.git`);
 
-  const { sha: targetSha } = cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir);
-
+  let targetSha = "";
   let aiAttempts = 0;
   let estimatedCostUsd = 0;
   let lastError = "";
@@ -601,6 +614,7 @@ export async function createMod(opts: CreateModOptions): Promise<CreateModResult
   let verifiedAudit: AuditReport | null = null;
 
   try {
+    targetSha = cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir).sha;
     for (let attempt = 1; attempt <= config.budget.maxAttempts; attempt++) {
       if (estimatedCostUsd >= config.budget.maxEstimatedCostUsd) {
         lastError = `Circuit breaker activado: coste estimado ($${estimatedCostUsd.toFixed(4)}) alcanzó el tope ($${config.budget.maxEstimatedCostUsd}).`;
@@ -676,6 +690,9 @@ export async function createMod(opts: CreateModOptions): Promise<CreateModResult
   } finally {
     fs.rmSync(tempPatchFile, { force: true });
     fs.rmSync(checkoutDir, { recursive: true, force: true });
+    if (ownsTempWorkRoot) {
+      fs.rmSync(workRoot, { recursive: true, force: true });
+    }
   }
 
   if (!verifiedDiff || !verifiedAudit) {

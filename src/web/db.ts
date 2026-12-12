@@ -6,7 +6,17 @@ import type { CompatibilityReport, ModReleaseDownload } from "../github.ts";
 export type JobKind = "sync_mod" | "request_new_mod";
 export type JobStatus = "queued" | "running" | "awaiting_local_cli" | "green" | "blocked";
 export type JobStage = "queued" | "detecting" | "patching" | "auditing" | "done" | "failed";
-export type JobAiMode = "none" | "openrouter" | "local-cli";
+export type JobAiMode = "none" | "openrouter" | "local-cli" | "community";
+
+export interface StoredModSubmission {
+  id: string;
+  modId: string;
+  upstreamRepo: string;
+  relativeModPath: string;
+  auditSummary: string;
+  bundleJson: string;
+  createdAt: string;
+}
 
 export interface JobLogEntry {
   at: string;
@@ -136,6 +146,16 @@ export class PortalDb {
         mod_id TEXT PRIMARY KEY,
         release_json TEXT,
         cached_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS mod_submissions (
+        id TEXT PRIMARY KEY,
+        mod_id TEXT NOT NULL,
+        upstream_repo TEXT NOT NULL,
+        relative_mod_path TEXT NOT NULL,
+        audit_summary TEXT NOT NULL,
+        bundle_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
     `);
   }
@@ -296,5 +316,47 @@ export class PortalDb {
         ON CONFLICT(mod_id) DO UPDATE SET release_json = excluded.release_json, cached_at = excluded.cached_at
       `)
       .run(key, release ? JSON.stringify(release) : null, Date.now());
+  }
+
+  saveSubmission(entry: StoredModSubmission): StoredModSubmission {
+    this.db
+      .prepare(`
+        INSERT INTO mod_submissions (
+          id, mod_id, upstream_repo, relative_mod_path, audit_summary, bundle_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        entry.id,
+        entry.modId,
+        entry.upstreamRepo,
+        entry.relativeModPath,
+        entry.auditSummary,
+        entry.bundleJson,
+        entry.createdAt,
+      );
+    return entry;
+  }
+
+  listSubmissions(limit = 30): StoredModSubmission[] {
+    const rows = this.db
+      .prepare("SELECT * FROM mod_submissions ORDER BY created_at DESC LIMIT ?")
+      .all(limit) as Array<{
+      id: string;
+      mod_id: string;
+      upstream_repo: string;
+      relative_mod_path: string;
+      audit_summary: string;
+      bundle_json: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      modId: r.mod_id,
+      upstreamRepo: r.upstream_repo,
+      relativeModPath: r.relative_mod_path,
+      auditSummary: r.audit_summary,
+      bundleJson: r.bundle_json,
+      createdAt: r.created_at,
+    }));
   }
 }

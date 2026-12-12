@@ -28,20 +28,25 @@ Motor en TypeScript para crear y mantener **mods comunitarios declarativos** enc
 - Guarda cada transcripción completada en `%USERPROFILE%\HexLogs\YYYY-MM-DD.md` (`~/HexLogs/YYYY-MM-DD.md` en Linux/macOS).
 - 0 dependencias nuevas (`Cargo.lock` intacto), 0 llamadas de red, tests unitarios incluidos en Rust.
 
-## Comandos
+## Uso sin clonar este repositorio (CLI standalone `forgeware`)
+
+Una vez publicado en npm (o ejecutando el paquete empaquetado tras `npm run build`):
+
+```bash
+npx forgeware inspect anomalyco/hex
+npx forgeware create anomalyco/hex --name "Mi Mod" --prompt "Descripción detallada..." --agent local-cli --local-cli claude --submit
+npx forgeware submit ./mods/anomalyco-hex/mi-mod
+```
+
+## Comandos de desarrollo local
 
 ```bash
 npm install
-npm test                                                   # Tests unitarios + API/SQLite + CLI E2E
-npm run test:e2e                                           # Suite Playwright E2E (servidor real + Chrome headless)
-npm run test:e2e:headed                                    # Igual, viendo el navegador abrirse en directo
-npm run test:all                                           # Typecheck + todos los tests (18/18)
-npm run portal                                             # Arranca el Portal Web en http://127.0.0.1:3737
-npm run cli -- inspect anomalyco/hex
-npm run cli -- check mods/anomalyco-hex/daily-markdown-log
-npm run cli -- audit mods/anomalyco-hex/daily-markdown-log
-npm run cli -- sync mods/anomalyco-hex/daily-markdown-log --target-tag v3.8.1 --dry-run
-npm run cli -- create anomalyco/hex --name "Mi Mod" --prompt "Descripción detallada..." --agent local-cli --local-cli claude
+npm run build                                              # Compila el paquete CLI standalone en dist/
+npm test                                                   # 26 tests (motor, Inspector v2, CLI standalone, SQLite y Worker)
+npm run test:e2e                                           # 4 tests Playwright E2E (servidor real + Chrome headless)
+npm run test:all                                           # Typecheck + 30/30 tests
+npm run portal                                             # Arranca Forgeware Studio en http://127.0.0.1:3737
 npm run cf:deploy                                          # Empaqueta catálogo y despliega en Cloudflare (forgeware.sejio.computer)
 ```
 

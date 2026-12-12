@@ -1,14 +1,18 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { validateLocalCli } from "../agent.ts";
+import { auditDiff } from "../auditor.ts";
 import {
   fetchLatestModRelease,
+  forgeRepoSlug,
   inspectRepository,
   type CompatibilityReport,
   type ModReleaseDownload,
 } from "../github.ts";
 import { getCatalogModDetail, listCatalogMods } from "../registry.ts";
+import { DEFAULT_AUDIT_POLICY, validateModConfig } from "../schema.ts";
 import { PortalDb, type BuildJob, type JobAiMode } from "./db.ts";
 import { BuildQueue, normalizeRepoSlug, type QueueDependencies } from "./queue.ts";
 
@@ -315,7 +319,9 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
           ? body.platforms.filter((p): p is string => typeof p === "string")
           : ["windows-x64"];
         const aiMode: JobAiMode =
-          body.aiMode === "openrouter" || body.aiMode === "local-cli"
+          body.aiMode === "openrouter" ||
+          body.aiMode === "local-cli" ||
+          body.aiMode === "community"
             ? body.aiMode
             : "local-cli";
         const localCli = validateLocalCli(
@@ -331,6 +337,75 @@ export function createPortalServer(opts?: PortalServerOptions): PortalServerHand
           localCli,
         });
         sendJson(res, 202, { job });
+        return;
+      }
+
+      // List audited community submissions
+      if (method === "GET" && pathname === "/api/submissions") {
+        const submissions = db.listSubmissions(30).map((s) => ({
+          id: s.id,
+          modId: s.modId,
+          upstreamRepo: s.upstreamRepo,
+          relativeModPath: s.relativeModPath,
+          auditSummary: s.auditSummary,
+          createdAt: s.createdAt,
+        }));
+        sendJson(res, 200, { submissions });
+        return;
+      }
+
+      // Receive zero-clone mod submission from `npx forgeware submit`
+      if (method === "POST" && pathname === "/api/submissions") {
+        if (!assertSafePostHeaders(req, res)) return;
+        const body = await readJsonBody(req);
+        const patchDiff = typeof body.patchDiff === "string" ? body.patchDiff : "";
+        const specMarkdown = typeof body.specMarkdown === "string" ? body.specMarkdown : "";
+        const relativeModPath =
+          typeof body.relativeModPath === "string" ? body.relativeModPath : "";
+        const config = validateModConfig(body.config);
+
+        if (!specMarkdown.trim()) {
+          sendJson(res, 400, { ok: false, error: "Falta specMarkdown en el envío." });
+          return;
+        }
+
+        // Enforce strict baseline audit policy on external submissions (never trust permissive flags)
+        const strictAudit = auditDiff(patchDiff, {
+          ...DEFAULT_AUDIT_POLICY,
+          allowedPaths: config.auditPolicy.allowedPaths,
+        });
+        if (!strictAudit.passed) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `Bloqueado por auditoría de seguridad en servidor: ${strictAudit.humanSummary}`,
+            audit: strictAudit,
+          });
+          return;
+        }
+
+        const submissionId = `sub_${crypto.randomUUID().slice(0, 12)}`;
+        const createdAt = new Date().toISOString();
+        db.saveSubmission({
+          id: submissionId,
+          modId: config.id,
+          upstreamRepo: config.upstream.repo,
+          relativeModPath: relativeModPath || `mods/${config.upstream.repo.replace("/", "-")}/${config.id}`,
+          auditSummary: strictAudit.humanSummary,
+          bundleJson: JSON.stringify(body),
+          createdAt,
+        });
+
+        const forgeRepo = forgeRepoSlug();
+        const issueTitle = `[Mod Submission] ${config.name} (${config.upstream.repo})`;
+        const issueUrl = `https://github.com/${forgeRepo}/issues/new?title=${encodeURIComponent(issueTitle)}`;
+
+        sendJson(res, 201, {
+          ok: true,
+          submissionId,
+          issueUrl,
+          audit: strictAudit,
+          message: `Mod ${config.id} recibido y verificado por el auditor de servidor (${submissionId}).`,
+        });
         return;
       }
 

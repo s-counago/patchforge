@@ -194,7 +194,7 @@ export class BuildQueue extends EventEmitter {
   }
 
   private resolveAgent(job: BuildJob): AgentAdapter {
-    if (job.aiMode === "none") return new NullAgentAdapter();
+    if (job.aiMode === "none" || job.aiMode === "community") return new NullAgentAdapter();
     if (job.aiMode === "local-cli") {
       return new LocalCliAdapter({ command: job.localCli ?? "claude" });
     }
@@ -317,15 +317,20 @@ export class BuildQueue extends EventEmitter {
     const cliBin = job.localCli || "claude";
     const safePrompt = (job.featurePrompt ?? "").replace(/[\r\n]+/g, " ").replace(/"/g, "'");
     const platformsArg = (job.platforms || ["windows-x64"]).join(",");
+    const targetVer = report.latestDetectedVersion ?? report.defaultBranch;
     const compliantCommand =
-      job.aiMode === "local-cli"
-        ? `npm run cli -- create ${job.upstreamRepo} --id ${job.modId} --name "${job.modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent local-cli --local-cli ${cliBin}`
-        : `OPENROUTER_API_KEY=... npm run cli -- create ${job.upstreamRepo} --id ${job.modId} --name "${job.modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent openrouter`;
+      job.aiMode === "community"
+        ? null
+        : job.aiMode === "local-cli"
+          ? `npx forgeware create ${job.upstreamRepo} --id ${job.modId} --name "${job.modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent local-cli --local-cli ${cliBin} --submit`
+          : `OPENROUTER_API_KEY=... npx forgeware create ${job.upstreamRepo} --id ${job.modId} --name "${job.modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent openrouter --submit`;
 
     const reason =
-      job.aiMode === "local-cli"
-        ? `Listo para tu suscripción local (${cliBin}, 100% ToS-compliant). Ejecuta el comando en tu máquina para generar el parche y subirlo por PR al catálogo comunitario.`
-        : `Petición validada (${report.grade.toUpperCase()}) sobre ${report.latestDetectedVersion ?? report.defaultBranch}. Spec registrada: "${safePrompt.slice(0, 120)}".`;
+      job.aiMode === "community"
+        ? `Petición comunitaria registrada (${report.grade.toUpperCase()}) sobre ${targetVer}. Sin terminal: cualquier creador puede construirla con 1 comando.`
+        : job.aiMode === "local-cli"
+          ? `Listo para tu suscripción local (${cliBin}, 100% ToS-compliant, sin clonar este repo). Ejecuta el comando en cualquier carpeta para generar, auditar y enviar el mod.`
+          : `Petición validada (${report.grade.toUpperCase()}) sobre ${targetVer}. Spec registrada: "${safePrompt.slice(0, 120)}".`;
 
     const nextStatus = job.aiMode === "local-cli" ? "awaiting_local_cli" : "green";
     const updated = this.db.updateJob(job.id, {

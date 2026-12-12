@@ -56,9 +56,9 @@
       <section class="panel" id="tab-inspector">
         <div class="section-head">
           <div>
-            <h1>Inspector de compatibilidad 🟢 / 🟡 / 🔴</h1>
+            <h1>Inspector profundo de compatibilidad 🟢 / 🟡 / 🔴</h1>
             <p class="muted">
-              Pega cualquier repositorio público de GitHub para comprobar si se puede compilar sin secretos ocultos, qué plataformas tiene y cómo versiona sus releases.
+              Analiza el árbol del repo, secretos en <code>.github/workflows</code>, SDKs de terceros (Play Integrity, Firebase, Supabase, Clerk...) y <code>.env.example</code> sin clonar código.
             </p>
           </div>
         </div>
@@ -135,20 +135,27 @@
             </div>
 
             <div>
-              <span class="field-label">Motor de IA (100% ToS-compliant)</span>
+              <span class="field-label">¿Cómo quieres hacerlo?</span>
               <div class="radio-stack">
                 <label class="radio-card">
                   <input type="radio" name="aiMode" value="local-cli" checked />
                   <div>
-                    <strong>Mi suscripción local (CLI)</strong>
-                    <span>Generas el parche en tu PC con <code>claude</code>, <code>codex</code> o <code>gemini</code> y el portal lo audita y compila.</span>
+                    <strong>Construirlo con mi CLI local (sin clonar Forgeware)</strong>
+                    <span>Ejecutas <code>npx forgeware create ... --submit</code> en cualquier carpeta con tu <code>claude</code>, <code>codex</code> o <code>gemini</code>.</span>
+                  </div>
+                </label>
+                <label class="radio-card">
+                  <input type="radio" name="aiMode" value="community" />
+                  <div>
+                    <strong>Solo pedirlo a la comunidad (0 terminal · Normi)</strong>
+                    <span>Se guarda en el tablón público de Forgeware para que otros lo voten y un creador lo fabrique.</span>
                   </div>
                 </label>
                 <label class="radio-card">
                   <input type="radio" name="aiMode" value="openrouter" />
                   <div>
-                    <strong>OpenRouter / API Key (nube)</strong>
-                    <span>Créditos BYOK con circuit breaker ($0.50 máx., 3 intentos).</span>
+                    <strong>OpenRouter / API Key (BYOK)</strong>
+                    <span>Comando standalone con créditos OpenRouter y circuit breaker ($0.50 máx., 3 intentos).</span>
                   </div>
                 </label>
               </div>

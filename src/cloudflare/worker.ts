@@ -1,3 +1,4 @@
+import { auditDiff, type AuditReport } from "../auditor.ts";
 import {
   fetchLatestModRelease,
   inspectRepository,
@@ -5,13 +6,34 @@ import {
   type GitHubRequestOptions,
   type ModReleaseDownload,
 } from "../github.ts";
+import type { AuditPolicy } from "../schema.ts";
 import { CATALOG_BUNDLE } from "./catalog.generated.ts";
 
 const ALLOWED_LOCAL_CLIS = ["claude", "codex", "gemini"] as const;
 type AllowedLocalCli = (typeof ALLOWED_LOCAL_CLIS)[number];
 
+const STRICT_SUBMISSION_POLICY: AuditPolicy = {
+  allowNetworkCalls: false,
+  allowProcessSpawn: false,
+  allowUnsafeCode: false,
+  allowDependencyChanges: false,
+  allowBuildScriptChanges: false,
+};
+
+export interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  run(): Promise<unknown>;
+  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+}
+
+export interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatement;
+}
+
 export interface CloudflareEnv {
   ASSETS?: { fetch(request: Request): Promise<Response> };
+  DB?: D1DatabaseLike;
   PATCHFORGE_FORGE_REPO?: string;
   PATCHFORGE_GITHUB_API_BASE?: string;
   GITHUB_TOKEN?: string;
@@ -26,12 +48,45 @@ interface EdgeCache {
   put(request: Request | string, response: Response): Promise<void>;
 }
 
+let d1Initialized = false;
+async function ensureD1Tables(db?: D1DatabaseLike): Promise<void> {
+  if (!db || d1Initialized) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS community_requests (
+        id TEXT PRIMARY KEY,
+        job_json TEXT NOT NULL,
+        votes INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      )`,
+    )
+    .run();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS mod_submissions (
+        id TEXT PRIMARY KEY,
+        mod_id TEXT NOT NULL,
+        upstream_repo TEXT NOT NULL,
+        relative_mod_path TEXT NOT NULL,
+        audit_summary TEXT NOT NULL,
+        bundle_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+    )
+    .run();
+  d1Initialized = true;
+}
+
 function getEdgeCache(): EdgeCache | null {
   const c = (globalThis as { caches?: { default?: EdgeCache } }).caches?.default;
   return c ?? null;
 }
 
-function jsonResponse(status: number, data: unknown, extraHeaders?: Record<string, string>): Response {
+function jsonResponse(
+  status: number,
+  data: unknown,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -76,22 +131,24 @@ function validateCliName(raw: unknown): AllowedLocalCli {
   );
 }
 
-function checkPostSecurity(request: Request): Response | null {
+function checkPostSecurity(request: Request, enforceSameOrigin = true): Response | null {
   const ct = (request.headers.get("content-type") ?? "").toLowerCase();
   if (!ct.startsWith("application/json")) {
     return jsonResponse(415, { error: "Content-Type debe ser application/json." });
   }
-  const origin = request.headers.get("origin");
-  if (origin) {
-    let originHost = "";
-    try {
-      originHost = new URL(origin).host.toLowerCase();
-    } catch {
-      return jsonResponse(403, { error: "Cabecera Origin inválida." });
-    }
-    const reqHost = new URL(request.url).host.toLowerCase();
-    if (reqHost && originHost !== reqHost) {
-      return jsonResponse(403, { error: "Petición cross-origin bloqueada." });
+  if (enforceSameOrigin) {
+    const origin = request.headers.get("origin");
+    if (origin) {
+      let originHost = "";
+      try {
+        originHost = new URL(origin).host.toLowerCase();
+      } catch {
+        return jsonResponse(403, { error: "Cabecera Origin inválida." });
+      }
+      const reqHost = new URL(request.url).host.toLowerCase();
+      if (reqHost && originHost !== reqHost) {
+        return jsonResponse(403, { error: "Petición cross-origin bloqueada." });
+      }
     }
   }
   return null;
@@ -141,7 +198,7 @@ async function resolveCachedInspection(
 ): Promise<{ report: CompatibilityReport; cached: boolean }> {
   const cache = getEdgeCache();
   const cacheKey = new Request(
-    `https://cache.forgeware.internal/v1/inspect/${encodeURIComponent(repo.toLowerCase())}`,
+    `https://cache.forgeware.internal/v2/inspect/${encodeURIComponent(repo.toLowerCase())}`,
   );
 
   if (cache && !forceRefresh) {
@@ -189,6 +246,7 @@ export default {
           ok: true,
           service: "forgeware-edge",
           publicMode: true,
+          d1Bound: Boolean(env.DB),
           queuedCount: 0,
           runningCount: 0,
           totalMods: CATALOG_BUNDLE.length,
@@ -206,7 +264,41 @@ export default {
       }
 
       if (method === "GET" && pathname === "/api/jobs") {
-        return jsonResponse(200, { jobs: [] });
+        if (!env.DB) {
+          return jsonResponse(200, { jobs: [] });
+        }
+        await ensureD1Tables(env.DB);
+        const rows = await env.DB.prepare(
+          "SELECT id, job_json, votes FROM community_requests ORDER BY votes DESC, created_at DESC LIMIT 40",
+        ).all<{ id: string; job_json: string; votes: number }>();
+        const jobs = (rows.results ?? []).map((r) => ({
+          ...(JSON.parse(r.job_json) as Record<string, unknown>),
+          votes: r.votes,
+        }));
+        return jsonResponse(200, { jobs });
+      }
+
+      const voteMatch = /^\/api\/jobs\/([a-zA-Z0-9_-]+)\/vote$/.exec(pathname);
+      if (method === "POST" && voteMatch?.[1]) {
+        const blocked = checkPostSecurity(request);
+        if (blocked) return blocked;
+        if (!env.DB) {
+          return jsonResponse(400, { error: "Base de datos D1 no disponible." });
+        }
+        await ensureD1Tables(env.DB);
+        const jobId = voteMatch[1];
+        await env.DB.prepare("UPDATE community_requests SET votes = votes + 1 WHERE id = ?")
+          .bind(jobId)
+          .run();
+        const row = await env.DB.prepare(
+          "SELECT job_json, votes FROM community_requests WHERE id = ?",
+        )
+          .bind(jobId)
+          .first<{ job_json: string; votes: number }>();
+        if (!row) return jsonResponse(404, { error: "Petición no encontrada." });
+        return jsonResponse(200, {
+          job: { ...(JSON.parse(row.job_json) as Record<string, unknown>), votes: row.votes },
+        });
       }
 
       if (method === "GET" && pathname === "/api/mods") {
@@ -308,7 +400,10 @@ export default {
           ? body.platforms.filter((p): p is string => typeof p === "string")
           : ["windows-x64"];
         const chosenPlatforms = platforms.length > 0 ? platforms : ["windows-x64"];
-        const aiMode = body.aiMode === "openrouter" ? "openrouter" : "local-cli";
+        const aiMode =
+          body.aiMode === "openrouter" || body.aiMode === "community"
+            ? body.aiMode
+            : "local-cli";
         const localCli = validateCliName(body.localCli);
 
         const now = new Date().toISOString();
@@ -353,10 +448,13 @@ export default {
 
         const safePrompt = featurePrompt.replace(/[\r\n]+/g, " ").replace(/"/g, "'");
         const platformsArg = chosenPlatforms.join(",");
+        const builderCommand = `npx forgeware create ${cleanRepo} --id ${modId} --name "${modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent local-cli --local-cli ${localCli} --submit`;
         const cliCommand =
-          aiMode === "local-cli"
-            ? `npm run cli -- create ${cleanRepo} --id ${modId} --name "${modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent local-cli --local-cli ${localCli}`
-            : `OPENROUTER_API_KEY=... npm run cli -- create ${cleanRepo} --id ${modId} --name "${modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent openrouter`;
+          aiMode === "community"
+            ? null
+            : aiMode === "local-cli"
+              ? builderCommand
+              : `OPENROUTER_API_KEY=... npx forgeware create ${cleanRepo} --id ${modId} --name "${modId}" --prompt "${safePrompt}" --platforms ${platformsArg} --agent openrouter --submit`;
 
         const issueTitle = `[Mod Request] ${cleanRepo}: ${name || modId}`;
         const issueBody = [
@@ -368,44 +466,164 @@ export default {
           "## Función solicitada",
           featurePrompt,
           "",
-          "## Comando rápido para contribuidores",
+          "## Comando en 1 línea para contribuidores (sin clonar Forgeware)",
           "```bash",
-          cliCommand,
+          builderCommand,
           "```",
         ].join("\n");
         const issueUrl = `https://github.com/${forgeRepo}/issues/new?title=${encodeURIComponent(issueTitle)}&body=${encodeURIComponent(issueBody)}`;
 
-        const reason = `Compatibilidad ${report.grade === "green" ? "🟢" : "🟡"} verificada sobre ${targetTag}. Puedes generarlo en tu máquina con el comando inferior o abrir la petición comunitaria en GitHub.`;
+        const reason =
+          aiMode === "community"
+            ? `Petición publicada en el tablón comunitario de Forgeware (${report.grade.toUpperCase()} sobre ${targetTag}). Otros usuarios pueden votarla y cualquier creador puede fabricarla.`
+            : `Compatibilidad ${report.grade === "green" ? "🟢" : "🟡"} verificada sobre ${targetTag}. Ejecuta el comando en cualquier carpeta (sin clonar este repo) para generarlo, auditarlo y enviarlo.`;
 
-        return jsonResponse(202, {
-          job: {
-            id,
-            kind: "request_new_mod",
-            modId,
-            modDir: null,
-            upstreamRepo: cleanRepo,
-            targetTag,
-            featurePrompt,
-            platforms: chosenPlatforms,
-            aiMode,
-            localCli,
-            dryRun: false,
-            status: aiMode === "local-cli" ? "awaiting_local_cli" : "green",
-            stage: "done",
-            tierUsed: null,
-            aiAttempts: 0,
-            estimatedCostUsd: 0,
-            auditSummary: `Repositorio ${report.grade.toUpperCase()} · Estrategia ${report.recommendedStrategy}${report.recommendedTagPattern ? ` (${report.recommendedTagPattern})` : ""}`,
-            resultReason: reason,
-            cliCommand,
-            issueUrl,
-            logs: [
-              { at: now, stage: "detecting", message: `Inspeccionando ${cleanRepo}...` },
-              { at: now, stage: "done", message: reason },
-            ],
-            createdAt: now,
-            updatedAt: now,
-          },
+        const job = {
+          id,
+          kind: "request_new_mod",
+          modId,
+          modDir: null,
+          upstreamRepo: cleanRepo,
+          targetTag,
+          featurePrompt,
+          platforms: chosenPlatforms,
+          aiMode,
+          localCli,
+          dryRun: false,
+          status: aiMode === "local-cli" ? "awaiting_local_cli" : "green",
+          stage: "done",
+          tierUsed: null,
+          aiAttempts: 0,
+          estimatedCostUsd: 0,
+          auditSummary: `Repositorio ${report.grade.toUpperCase()} · Estrategia ${report.recommendedStrategy}${report.recommendedTagPattern ? ` (${report.recommendedTagPattern})` : ""}`,
+          resultReason: reason,
+          cliCommand,
+          builderCommand,
+          issueUrl,
+          votes: 1,
+          logs: [
+            { at: now, stage: "detecting", message: `Inspeccionando ${cleanRepo}...` },
+            { at: now, stage: "done", message: reason },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        if (env.DB) {
+          await ensureD1Tables(env.DB);
+          await env.DB.prepare(
+            "INSERT INTO community_requests (id, job_json, votes, created_at) VALUES (?, ?, 1, ?)",
+          )
+            .bind(id, JSON.stringify(job), now)
+            .run();
+        }
+
+        return jsonResponse(202, { job });
+      }
+
+      if (method === "GET" && pathname === "/api/submissions") {
+        if (!env.DB) return jsonResponse(200, { submissions: [] });
+        await ensureD1Tables(env.DB);
+        const rows = await env.DB.prepare(
+          "SELECT id, mod_id, upstream_repo, relative_mod_path, audit_summary, created_at FROM mod_submissions ORDER BY created_at DESC LIMIT 30",
+        ).all<{
+          id: string;
+          mod_id: string;
+          upstream_repo: string;
+          relative_mod_path: string;
+          audit_summary: string;
+          created_at: string;
+        }>();
+        const submissions = (rows.results ?? []).map((r) => ({
+          id: r.id,
+          modId: r.mod_id,
+          upstreamRepo: r.upstream_repo,
+          relativeModPath: r.relative_mod_path,
+          auditSummary: r.audit_summary,
+          createdAt: r.created_at,
+        }));
+        return jsonResponse(200, { submissions });
+      }
+
+      // Zero-clone submission endpoint from `npx forgeware submit` (CLI has no Origin header)
+      if (method === "POST" && pathname === "/api/submissions") {
+        const blocked = checkPostSecurity(request, true);
+        if (blocked) return blocked;
+
+        const rawText = (await request.text()).trim();
+        if (rawText.length > 256 * 1024) {
+          return jsonResponse(400, { ok: false, error: "Bundle demasiado grande (máx. 256 KB)." });
+        }
+        const body = (rawText ? JSON.parse(rawText) : {}) as Record<string, unknown>;
+        const cfg = (body.config ?? {}) as Record<string, unknown>;
+        const upstream = (cfg.upstream ?? {}) as Record<string, unknown>;
+        const modId = typeof cfg.id === "string" && /^[a-z0-9-]+$/.test(cfg.id) ? cfg.id : "";
+        const modName = typeof cfg.name === "string" ? cfg.name.trim() : "";
+        const upstreamRepo =
+          typeof upstream.repo === "string" ? normalizeRepoSlug(upstream.repo) : null;
+        const patchDiff = typeof body.patchDiff === "string" ? body.patchDiff : "";
+        const specMarkdown = typeof body.specMarkdown === "string" ? body.specMarkdown : "";
+        const relativeModPath =
+          typeof body.relativeModPath === "string" && body.relativeModPath.startsWith("mods/")
+            ? body.relativeModPath
+            : `mods/${(upstreamRepo ?? "upstream/app").replace("/", "-")}/${modId}`;
+
+        if (!modId || !modName || !upstreamRepo || !specMarkdown.trim()) {
+          return jsonResponse(400, {
+            ok: false,
+            error: "Bundle incompleto: requiere config.id, config.name, config.upstream.repo y specMarkdown.",
+          });
+        }
+
+        const rawPolicy = (cfg.auditPolicy ?? {}) as { allowedPaths?: unknown };
+        const allowedPaths = Array.isArray(rawPolicy.allowedPaths)
+          ? rawPolicy.allowedPaths.filter((p): p is string => typeof p === "string")
+          : undefined;
+
+        const strictAudit: AuditReport = auditDiff(patchDiff, {
+          ...STRICT_SUBMISSION_POLICY,
+          allowedPaths,
+        });
+
+        if (!strictAudit.passed) {
+          return jsonResponse(400, {
+            ok: false,
+            error: `Bloqueado por auditoría de seguridad en Edge: ${strictAudit.humanSummary}`,
+            audit: strictAudit,
+          });
+        }
+
+        const submissionId = `sub_${crypto.randomUUID().slice(0, 12)}`;
+        const createdAt = new Date().toISOString();
+
+        if (env.DB) {
+          await ensureD1Tables(env.DB);
+          await env.DB.prepare(
+            `INSERT INTO mod_submissions (
+              id, mod_id, upstream_repo, relative_mod_path, audit_summary, bundle_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+            .bind(
+              submissionId,
+              modId,
+              upstreamRepo,
+              relativeModPath,
+              strictAudit.humanSummary,
+              JSON.stringify(body),
+              createdAt,
+            )
+            .run();
+        }
+
+        const issueTitle = `[Mod Submission] ${modName} (${upstreamRepo})`;
+        const issueUrl = `https://github.com/${forgeRepo}/issues/new?title=${encodeURIComponent(issueTitle)}`;
+
+        return jsonResponse(201, {
+          ok: true,
+          submissionId,
+          issueUrl,
+          audit: strictAudit,
+          message: `Mod ${modId} recibido, auditado en Edge y guardado en Forgeware (${submissionId}).`,
         });
       }
 

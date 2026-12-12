@@ -179,6 +179,89 @@ async function triggerModSync(modId) {
   }
 }
 
+function renderDeepScan(deep) {
+  if (!deep) return "";
+  const buildSecrets = deep.ciSecrets?.buildRequired || [];
+  const releaseSecrets = deep.ciSecrets?.releaseOrSigningOnly || [];
+  const extServices = deep.externalServices || [];
+  const envVars = deep.requiredEnvVars || [];
+  const buildSystems = deep.buildSystems || [];
+  const scanned = deep.scannedFiles || [];
+  const findings = (deep.findings || []).filter((f) => f.severity !== "ok");
+
+  const severityBadge = {
+    blocker: ["badge-red", "🔴 Bloqueante"],
+    warning: ["badge-yellow", "🟡 Aviso"],
+    info: ["badge-blue", "ℹ️ Info"],
+  };
+
+  return `
+    <div class="deep-scan-box">
+      <div class="deep-scan-head">
+        <strong>Escaneo profundo estático</strong>
+        <span class="muted">${escapeHtml(scanned.length)} archivo(s) clave leídos de ${escapeHtml(deep.totalRepoFiles || 0)} en el repo</span>
+      </div>
+
+      <div class="meta-grid">
+        <div class="meta-item">
+          <span>Build systems</span>
+          <strong>${escapeHtml(buildSystems.join(", ") || "No detectado")}</strong>
+        </div>
+        <div class="meta-item">
+          <span>Secretos requeridos en Build</span>
+          <strong>${buildSecrets.length ? `⚠️ ${escapeHtml(buildSecrets.join(", "))}` : "🟢 Ninguno (0)"}</strong>
+        </div>
+        <div class="meta-item">
+          <span>Secretos solo Firma / Release</span>
+          <strong>${escapeHtml(releaseSecrets.join(", ") || "Ninguno")}</strong>
+        </div>
+        <div class="meta-item">
+          <span>Servicios / SDKs externos</span>
+          <strong>${extServices.length ? escapeHtml(extServices.join(", ")) : "🟢 Ninguno propietario"}</strong>
+        </div>
+      </div>
+
+      ${
+        envVars.length
+          ? `<div class="pill-row">
+               <span class="muted" style="font-size:0.78rem;">Variables .env:</span>
+               ${envVars.map((v) => `<span class="pill"><code>${escapeHtml(v)}</code></span>`).join("")}
+             </div>`
+          : ""
+      }
+
+      ${
+        findings.length
+          ? `<div class="findings-list">
+               ${findings
+                 .map((f) => {
+                   const [cls, lbl] = severityBadge[f.severity] || ["badge-blue", f.severity];
+                   return `
+                     <div class="finding-row">
+                       <span class="badge ${cls}">${lbl}</span>
+                       <div>
+                         <strong>${escapeHtml(f.name)}</strong> <span class="muted">(${escapeHtml(f.sourceFile)})</span>
+                         <div class="muted">${escapeHtml(f.detail)}</div>
+                       </div>
+                     </div>
+                   `;
+                 })
+                 .join("")}
+             </div>`
+          : ""
+      }
+
+      ${
+        scanned.length
+          ? `<div class="muted" style="font-size:0.76rem; margin-top:6px;">
+               Archivos inspeccionados: ${scanned.map((f) => `<code>${escapeHtml(f)}</code>`).join(" · ")}
+             </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
 function renderInspection(report, cached) {
   const container = document.getElementById("inspect-result");
   const badgeMap = {
@@ -211,6 +294,8 @@ function renderInspection(report, cached) {
         ${(report.detectedPlatforms || []).map((p) => `<span class="pill">${escapeHtml(p)}</span>`).join("")}
         ${report.recommendedTagPattern ? `<span class="pill">tagPattern: ${escapeHtml(report.recommendedTagPattern)}</span>` : ""}
       </div>
+
+      ${renderDeepScan(report.deepScan)}
 
       ${
         report.notes.length
@@ -328,15 +413,32 @@ function renderJobs() {
                    <code>${escapeHtml(job.cliCommand)}</code>
                    <button class="btn btn-secondary" data-copy-cmd="${escapeHtml(job.cliCommand)}">Copiar</button>
                  </div>`
-              : ""
+              : job.builderCommand
+                ? `<details class="logs" style="margin-top:10px;">
+                     <summary>¿Eres creador? Construir este mod en 1 comando (sin clonar Forgeware)</summary>
+                     <div class="cmd-box">
+                       <code>${escapeHtml(job.builderCommand)}</code>
+                       <button class="btn btn-secondary" data-copy-cmd="${escapeHtml(job.builderCommand)}">Copiar</button>
+                     </div>
+                   </details>`
+                : ""
           }
 
           ${
-            job.issueUrl
+            job.issueUrl || typeof job.votes === "number"
               ? `<div class="actions-row" style="margin-top:10px;">
-                   <a class="btn btn-primary btn-download" href="${escapeHtml(job.issueUrl)}" target="_blank" rel="noreferrer">
-                     Abrir petición comunitaria en GitHub ↗
-                   </a>
+                   ${
+                     state.publicMode && typeof job.votes === "number"
+                       ? `<button class="btn btn-secondary" data-vote-job="${escapeHtml(job.id)}">👍 Quiero este mod (${escapeHtml(job.votes)})</button>`
+                       : ""
+                   }
+                   ${
+                     job.issueUrl
+                       ? `<a class="btn btn-primary btn-download" href="${escapeHtml(job.issueUrl)}" target="_blank" rel="noreferrer">
+                            Abrir petición comunitaria en GitHub ↗
+                          </a>`
+                       : ""
+                   }
                  </div>`
               : ""
           }
@@ -358,6 +460,25 @@ function renderJobs() {
         setTimeout(() => (btn.textContent = "Copiar"), 1500);
       } catch {
         // Fallback ignored
+      }
+    });
+  });
+
+  list.querySelectorAll("[data-vote-job]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(btn.dataset.voteJob)}/vote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const data = await res.json();
+        if (res.ok && data.job) {
+          upsertJob(data.job);
+        }
+      } catch {
+        btn.disabled = false;
       }
     });
   });
@@ -510,13 +631,12 @@ document.getElementById("request-mod-form").addEventListener("submit", async (ev
 // Boot
 async function boot() {
   await loadCatalog();
+  await loadJobs();
   if (state.publicMode) {
     state.sseConnected = true;
     updateLiveBadge();
-    renderJobs();
     return;
   }
-  void loadJobs();
   connectSSE();
 }
 

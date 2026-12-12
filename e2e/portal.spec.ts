@@ -139,8 +139,8 @@ test.describe("PatchForge Portal — Suite E2E completa", () => {
     await expect(page.locator("#tab-queue")).toHaveClass(/active/);
     const cliJobCard = page.locator("#job-list article.card").filter({ hasText: "hex-pausar-discord" }).first();
     await expect(cliJobCard).toContainText("💻 Listo para tu CLI local");
-    await expect(cliJobCard.locator(".cmd-box code")).toContainText("cli -- create anomalyco/hex");
-    await expect(cliJobCard.locator(".cmd-box code")).toContainText("--agent local-cli --local-cli codex");
+    await expect(cliJobCard.locator(".cmd-box code")).toContainText("npx forgeware create anomalyco/hex");
+    await expect(cliJobCard.locator(".cmd-box code")).toContainText("--agent local-cli --local-cli codex --submit");
 
     // Probar también envío de repo 🔴 incompatible en el creador → debe bloquearse
     await page.getByRole("tab", { name: /Pedir \/ Crear Mod/ }).click();

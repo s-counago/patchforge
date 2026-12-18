@@ -1,7 +1,7 @@
 {
-  "lastVerifiedTag": "v3.8.1",
-  "lastVerifiedSha": "48df8ee66f84a9aff86f8dfecb386b3daf4fd06c",
-  "lastSyncAt": "2026-12-11T22:06:45.553Z",
+  "lastVerifiedTag": "v3.9.0",
+  "lastVerifiedSha": "d52924bedfdfd8f672d0e4d473453ea7db571222",
+  "lastSyncAt": "2026-12-18T13:00:11.265Z",
   "lastSyncTier": "tier1-git-apply",
   "lastAuditPassed": true,
   "lastAuditSummary": "Auditado OK (low): 1 archivo(s) nuevo(s), 1 modificado(s), +188/-0 líneas (sin llamadas de red, sin dependencias nuevas)."

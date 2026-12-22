@@ -1,5 +1,6 @@
 import { auditDiff } from "../auditor.ts";
 import {
+  fetchLatestFeed,
   fetchModHistory,
   inspectRepository,
   type CompatibilityReport,
@@ -56,6 +57,8 @@ export interface CloudflareEnv {
   PATCHFORGE_GITHUB_API_BASE?: string;
   /** Optional, read-only: raises GitHub's request limit. */
   GITHUB_TOKEN?: string;
+  /** Only tests change it. */
+  GITHUB_WEB_BASE?: string;
   /** Optional secret with Issues write access on the forge repo: opens an issue per submission. */
   GITHUB_ISSUES_TOKEN?: string;
   /** "1" once the npm package is live, so the site never points at a missing package. */
@@ -267,6 +270,45 @@ async function findRequest(env: CloudflareEnv, id: string): Promise<ModRequest |
   return row ? toRequest(row) : null;
 }
 
+/**
+ * Every build of a mod. GitHub limits anonymous API calls, so when it refuses, the site falls
+ * back to the last list it saw plus the newest build instead of losing its download button.
+ */
+async function readHistory(
+  env: CloudflareEnv,
+  modId: string,
+  forgeRepo: string,
+  ghOpts: GitHubRequestOptions,
+): Promise<{ builds: ModReleaseDownload[]; fresh: boolean }> {
+  const db = env.DB;
+  const key = `history/${modId}`;
+  try {
+    const builds = await fetchModHistory(modId, forgeRepo, ghOpts);
+    if (db && builds.length > 0) {
+      await prepareDatabase(db);
+      await db
+        .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .bind(key, JSON.stringify(builds))
+        .run();
+    }
+    return { builds, fresh: true };
+  } catch (err) {
+    console.error("GitHub refused the release list", err);
+  }
+  const saved = async (): Promise<ModReleaseDownload[]> => {
+    if (!db) return [];
+    await prepareDatabase(db);
+    const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>();
+    return row ? (JSON.parse(row.value) as ModReleaseDownload[]) : [];
+  };
+  const [older, latest] = await Promise.all([
+    saved().catch(() => []),
+    fetchLatestFeed(modId, forgeRepo, env.GITHUB_WEB_BASE).catch(() => null),
+  ]);
+  const isNew = latest !== null && !older.some((build) => build.version === latest.version);
+  return { builds: isNew ? [latest, ...older] : older, fresh: false };
+}
+
 async function assertUnderDailyCap(
   db: D1DatabaseLike,
   table: "requests" | "submissions",
@@ -382,13 +424,15 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     forgeRepo,
   };
 
-  const loadHistory = (modId: string): Promise<ModReleaseDownload[]> =>
-    cached(
-      `history/${encodeURIComponent(forgeRepo)}/${modId}`,
-      (list) => (list.length > 0 ? 300 : 60),
-      () => fetchModHistory(modId, forgeRepo, ghOpts).catch(() => []),
+  const loadHistory = async (modId: string): Promise<ModReleaseDownload[]> => {
+    const { builds } = await cached(
+      `builds/${encodeURIComponent(forgeRepo)}/${modId}`,
+      ({ fresh }) => (fresh ? 900 : 120),
+      () => readHistory(env, modId, forgeRepo, ghOpts),
       ctx,
     );
+    return builds;
+  };
   const inspect = (repo: string): Promise<CompatibilityReport> =>
     cached(
       `inspect/${encodeURIComponent(repo.toLowerCase())}`,

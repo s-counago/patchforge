@@ -431,6 +431,30 @@ export async function fetchModHistory(
     .sort((a, b) => (b.builtAt ?? "").localeCompare(a.builtAt ?? ""));
 }
 
+/**
+ * The newest build, read from the release's own file. Downloads do not count towards the
+ * GitHub API limit, which the website shares with every other site on the same address.
+ */
+export async function fetchLatestFeed(
+  modId: string,
+  forgeRepo: string,
+  webBase = "https://github.com",
+): Promise<ModReleaseDownload | null> {
+  const release = `${webBase}/${forgeRepo}/releases`;
+  const res = await fetch(`${release}/download/${modId}-latest/latest.json`);
+  if (!res.ok) return null;
+  const feed = await res.text();
+  return parseReleaseFeed(
+    {
+      tag_name: `${modId}-latest`,
+      html_url: `${release}/tag/${modId}-latest`,
+      body: `<!-- patchforge-feed: ${feed} -->`,
+      published_at: null,
+    } as unknown as GitHubRelease,
+    modId,
+  );
+}
+
 export async function fetchLatestModRelease(
   modId: string,
   forgeRepo?: string,

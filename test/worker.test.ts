@@ -107,6 +107,29 @@ test("mods list every published build, newest first, without the rolling pointer
   assert.equal(hex?.patchDiff, undefined);
 });
 
+test("downloads survive GitHub refusing API calls", async () => {
+  const web = http.createServer((req, res) => {
+    if (req.url !== "/s-counago/patchforge/releases/download/hex-daily-markdown-log-latest/latest.json") return void res.writeHead(404).end();
+    const feed = /patchforge-feed: (.*) -->/.exec(feedRelease("3.9.2", "2026-12-23T00:00:00Z").body)![1];
+    res.end(feed);
+  });
+  await new Promise<void>((resolve) => web.listen(0, "127.0.0.1", resolve));
+  const GITHUB_WEB_BASE = `http://127.0.0.1:${(web.address() as AddressInfo).port}`;
+  const versions = async (env: Partial<CloudflareEnv>) => {
+    const { mods } = (await (await site({ GITHUB_WEB_BASE, ...env }).get("/api/mods")).json()) as { mods: Array<{ history: Array<{ version: string }> }> };
+    return mods[0]!.history.map((h) => h.version);
+  };
+  try {
+    const DB = memoryD1();
+    const PATCHFORGE_GITHUB_API_BASE = `${githubUrl}/limited`;
+    assert.deepEqual(await versions({ DB, PATCHFORGE_GITHUB_API_BASE }), ["3.9.2"], "nothing saved yet");
+    assert.deepEqual(await versions({ DB }), ["3.9.1", "3.8.1"]);
+    assert.deepEqual(await versions({ DB, PATCHFORGE_GITHUB_API_BASE }), ["3.9.2", "3.9.1", "3.8.1"]);
+  } finally {
+    web.close();
+  }
+});
+
 test("hostile request text is stored as text and never becomes a command", async () => {
   const { post } = site();
   const res = await post("/api/requests", {

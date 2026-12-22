@@ -67,7 +67,6 @@ export interface CloudflareEnv {
   /** OAuth app used only to sign people in. */
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
-  GITHUB_OAUTH_BASE?: string;
   /** "1" once the npm package is live, so the site never points at a missing package. */
   FORGEWARE_NPM_PUBLISHED?: string;
 }
@@ -183,6 +182,13 @@ function json(status: number, data: unknown): Response {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
   });
+}
+
+/** Identifies our app on public API calls, so GitHub gives the site its own limit. */
+function githubAuthorization(env: CloudflareEnv): string | undefined {
+  if (env.GITHUB_TOKEN) return `Bearer ${env.GITHUB_TOKEN}`;
+  if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return undefined;
+  return `Basic ${btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`;
 }
 
 function requireDb(env: CloudflareEnv): D1DatabaseLike {
@@ -470,6 +476,7 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
   const ghOpts: GitHubRequestOptions = {
     apiBase: env.PATCHFORGE_GITHUB_API_BASE,
     githubToken: env.GITHUB_TOKEN,
+    authorization: githubAuthorization(env),
     forgeRepo,
   };
 
@@ -569,6 +576,7 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
   // Prefills a request from a GitHub issue
   if (method === "GET" && pathname === "/api/issue") {
     await enforceLimit(env.READ_LIMITER, request);
+    const authorization = githubAuthorization(env);
     const issue = parseIssueUrl(url.searchParams.get("url"));
     if (!issue) throw new HttpError(400, "Paste the link of a GitHub issue.");
     const base = (env.PATCHFORGE_GITHUB_API_BASE || "https://api.github.com").replace(/\/$/, "");
@@ -576,7 +584,7 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
       headers: {
         Accept: "application/vnd.github+json",
         "User-Agent": "forgeware-edge",
-        ...(env.GITHUB_TOKEN ? { Authorization: `Bearer ${env.GITHUB_TOKEN}` } : {}),
+        ...(authorization ? { Authorization: authorization } : {}),
       },
     });
     if (res.status === 404) throw new HttpError(404, "That issue does not exist, or it is private.");
@@ -743,19 +751,18 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
       const user = await requireUser(request, db);
       await assertUnderDailyCap(db, "submissions", user.id, MAX_SUBMISSIONS_PER_DAY);
       const submissionId = newId();
-      // Pressing the button twice must not send it twice
-      const claimed = await db
-        .prepare("UPDATE drafts SET submission_id = ? WHERE id = ? AND submission_id IS NULL RETURNING id")
-        .bind(submissionId, draft.id)
-        .first();
-      if (claimed) {
-        await db
+      // One transaction: pressing twice sends it once, and a failure leaves the draft ready to retry
+      await db.batch([
+        db
           .prepare(
             `INSERT INTO submissions (id, mod_id, name, upstream_repo, bundle_json, author, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+             SELECT ?, mod_id, name, upstream_repo, bundle_json, ?, ? FROM drafts WHERE id = ? AND submission_id IS NULL`,
           )
-          .bind(submissionId, draft.mod_id, draft.name, draft.upstream_repo, draft.bundle_json, user.id, new Date().toISOString())
-          .run();
+          .bind(submissionId, user.id, new Date().toISOString(), draft.id),
+        db.prepare("UPDATE drafts SET submission_id = ? WHERE id = ? AND submission_id IS NULL").bind(submissionId, draft.id),
+      ]);
+      draft = (await findDraft()) ?? draft;
+      if (draft.submission_id === submissionId) {
         const bundle = JSON.parse(draft.bundle_json) as DraftBundle;
         const issueUrl = await openSubmissionIssue(env, forgeRepo, {
           id: submissionId,

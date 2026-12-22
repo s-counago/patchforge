@@ -275,7 +275,7 @@ async function main(): Promise<void> {
   installFakeAgent(path.join(tempRoot, "bin"));
 
   // The real Worker and the real Studio, talking to each other as they do in production
-  const site = await serveWorker({ DB: memoryD1(), PATCHFORGE_GITHUB_API_BASE: mockGh.baseUrl, FORGEWARE_NPM_PUBLISHED: "1", GITHUB_OAUTH_BASE: mockGh.baseUrl, GITHUB_CLIENT_ID: "e2e", GITHUB_CLIENT_SECRET: "e2e" }, 3798);
+  const site = await serveWorker({ DB: memoryD1(), PATCHFORGE_GITHUB_API_BASE: mockGh.baseUrl, FORGEWARE_NPM_PUBLISHED: "1", GITHUB_WEB_BASE: mockGh.baseUrl, GITHUB_CLIENT_ID: "e2e", GITHUB_CLIENT_SECRET: "e2e" }, 3798);
   const closeStudio = startStudioUnderTest(path.join(tempRoot, "home"), site.url);
 
   const cleanup = async () => {

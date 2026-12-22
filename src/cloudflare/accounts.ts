@@ -71,7 +71,7 @@ export function startSignIn(request: Request, env: CloudflareEnv): Response | nu
   const url = new URL(request.url);
   const state = randomToken();
   const next = localPath(url.searchParams.get("next"), url);
-  const authorize = new URL(`${env.GITHUB_OAUTH_BASE || "https://github.com"}/login/oauth/authorize`);
+  const authorize = new URL(`${env.GITHUB_WEB_BASE || "https://github.com"}/login/oauth/authorize`);
   authorize.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
   authorize.searchParams.set("redirect_uri", `${url.origin}/api/auth/callback`);
   authorize.searchParams.set("state", state);
@@ -114,7 +114,7 @@ export async function finishSignIn(request: Request, env: CloudflareEnv, db: D1D
 }
 
 async function readGitHubUser(code: string, redirectUri: string, env: CloudflareEnv): Promise<User | null> {
-  const tokenRes = await fetch(`${env.GITHUB_OAUTH_BASE || "https://github.com"}/login/oauth/access_token`, {
+  const tokenRes = await fetch(`${env.GITHUB_WEB_BASE || "https://github.com"}/login/oauth/access_token`, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "forgeware-edge" },
     body: JSON.stringify({

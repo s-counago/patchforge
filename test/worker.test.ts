@@ -10,6 +10,7 @@ const SITE = "https://forgeware.sejio.computer";
 const issuesOpened: Array<{ title: string; body: string }> = [];
 let github: http.Server;
 let githubUrl = "";
+let apiAuthorization: string | undefined;
 
 function feedRelease(version: string, builtAt: string) {
   const feed = {
@@ -65,6 +66,7 @@ before(async () => {
       return send(200, { id, login: `person${id}` });
     }
     if (pathname === "/repos/anomalyco/hex") {
+      apiAuthorization = req.headers.authorization;
       return send(200, { full_name: "anomalyco/hex", default_branch: "dev", language: "Rust", archived: false, license: { spdx_id: "MIT" } });
     }
     if (pathname === "/repos/example/closed") {
@@ -87,7 +89,7 @@ function site(extra: Partial<CloudflareEnv> = {}) {
     ASSETS: webAssets,
     DB,
     PATCHFORGE_GITHUB_API_BASE: githubUrl,
-    GITHUB_OAUTH_BASE: githubUrl,
+    GITHUB_WEB_BASE: githubUrl,
     GITHUB_CLIENT_ID: "client",
     GITHUB_CLIENT_SECRET: "secret",
     ...extra,
@@ -215,6 +217,7 @@ test("each account has one vote, and visitors have none", async () => {
   const { get, post, signIn } = site();
   const [one, two] = [await signIn(1), await signIn(2)];
   const created = await readRequest(await post("/api/requests", ASK, one));
+  assert.equal(apiAuthorization, `Basic ${btoa("client:secret")}`, "GitHub counts API calls against our own app");
   assert.equal(created.votes, 1, "asking counts as the first vote");
   assert.equal(created.author, "person1");
   assert.equal(created.voted, true);
@@ -299,6 +302,19 @@ test("a mod is only sent once its author signs in and confirms it", async () => 
   assert.equal(author, "person1");
   assert.equal(bundle.patchDiff, BUNDLE.patchDiff);
   assert.equal(bundle.relativeModPath, undefined, "the submitter does not choose the path");
+});
+
+test("a mod whose sending fails halfway can be sent again", async () => {
+  const { DB, get, post, signIn } = site();
+  const { confirmUrl } = (await (await post("/api/submissions", BUNDLE)).json()) as { confirmUrl: string };
+  const draft = confirmUrl.replace(`${SITE}/submit/`, "/api/drafts/");
+  const one = await signIn(1);
+  DB.raw.exec("CREATE TRIGGER broken BEFORE UPDATE ON drafts BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  assert.equal((await post(`${draft}/confirm`, {}, one)).status, 500);
+  assert.deepEqual(await (await get("/api/submissions")).json(), { submissions: [] });
+  DB.raw.exec("DROP TRIGGER broken");
+  assert.equal((await post(`${draft}/confirm`, {}, one)).status, 200);
+  assert.equal(((await (await get("/api/submissions")).json()) as { submissions: unknown[] }).submissions.length, 1);
 });
 
 test("drafts expire, are capped and do not store addresses", async () => {

@@ -18,6 +18,7 @@ import {
   type RequestPlatform,
 } from "../requests.ts";
 import type { AuditPolicy } from "../schema.ts";
+import { ACCOUNT_SCHEMA, currentUser, finishSignIn, signOut, startSignIn, type User } from "./accounts.ts";
 import { CATALOG_BUNDLE } from "./catalog.generated.ts";
 
 /** Outside submissions never choose their own policy. */
@@ -31,6 +32,8 @@ const STRICT_SUBMISSION_POLICY: AuditPolicy = {
 
 const MAX_REQUESTS_PER_DAY = 5;
 const MAX_SUBMISSIONS_PER_DAY = 10;
+const MAX_DRAFTS_PER_DAY = 20;
+const DRAFT_DAYS = 7;
 
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -61,6 +64,10 @@ export interface CloudflareEnv {
   GITHUB_WEB_BASE?: string;
   /** Optional secret with Issues write access on the forge repo: opens an issue per submission. */
   GITHUB_ISSUES_TOKEN?: string;
+  /** OAuth app used only to sign people in. */
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  GITHUB_OAUTH_BASE?: string;
   /** "1" once the npm package is live, so the site never points at a missing package. */
   FORGEWARE_NPM_PUBLISHED?: string;
 }
@@ -83,6 +90,7 @@ class HttpError extends Error {
 }
 
 const SCHEMA = [
+  ...ACCOUNT_SCHEMA,
   `CREATE TABLE IF NOT EXISTS requests (
     id TEXT PRIMARY KEY,
     repo TEXT NOT NULL,
@@ -109,6 +117,16 @@ const SCHEMA = [
     upstream_repo TEXT NOT NULL,
     bundle_json TEXT NOT NULL,
     issue_url TEXT,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS drafts (
+    id TEXT PRIMARY KEY,
+    mod_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    upstream_repo TEXT NOT NULL,
+    bundle_json TEXT NOT NULL,
+    submission_id TEXT,
     author TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
@@ -171,6 +189,14 @@ function requireDb(env: CloudflareEnv): D1DatabaseLike {
   if (!env.DB) throw new HttpError(503, "The request board is unavailable right now.");
   return env.DB;
 }
+
+async function requireUser(request: Request, db: D1DatabaseLike): Promise<User> {
+  const user = await currentUser(request, db);
+  if (!user) throw new HttpError(401, "Sign in with GitHub first.");
+  return user;
+}
+
+const daysAgo = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
 
 async function enforceLimit(limiter: RateLimiter | undefined, request: Request): Promise<void> {
   if (!limiter) return;
@@ -241,11 +267,31 @@ interface RequestRow {
   grade: "green" | "yellow";
   base_version: string | null;
   votes: number;
+  voted: number;
+  author_login: string | null;
   created_at: string;
 }
 
+interface DraftRow {
+  id: string;
+  mod_id: string;
+  name: string;
+  upstream_repo: string;
+  bundle_json: string;
+  submission_id: string | null;
+  issue_url: string | null;
+}
+
+interface DraftBundle {
+  specMarkdown: string;
+  patchDiff: string;
+}
+
+/** The first bound value is the id of the person looking, or an empty string. */
 const SELECT_REQUEST = `SELECT id, repo, title, body, platforms, source_url, grade, base_version, created_at,
-  (SELECT COUNT(*) FROM request_votes v WHERE v.request_id = requests.id) AS votes
+  (SELECT COUNT(*) FROM request_votes v WHERE v.request_id = requests.id) AS votes,
+  EXISTS (SELECT 1 FROM request_votes v WHERE v.request_id = requests.id AND v.voter = ?) AS voted,
+  (SELECT login FROM users WHERE users.id = requests.author) AS author_login
   FROM requests WHERE hidden = 0`;
 
 function toRequest(row: RequestRow): ModRequest {
@@ -259,14 +305,16 @@ function toRequest(row: RequestRow): ModRequest {
     grade: row.grade,
     baseVersion: row.base_version,
     votes: row.votes,
+    voted: Boolean(row.voted),
+    author: row.author_login,
     createdAt: row.created_at,
   };
 }
 
-async function findRequest(env: CloudflareEnv, id: string): Promise<ModRequest | null> {
+async function findRequest(env: CloudflareEnv, id: string, viewerId = ""): Promise<ModRequest | null> {
   const db = requireDb(env);
   await prepareDatabase(db);
-  const row = await db.prepare(`${SELECT_REQUEST} AND id = ?`).bind(id).first<RequestRow>();
+  const row = await db.prepare(`${SELECT_REQUEST} AND id = ?`).bind(viewerId, id).first<RequestRow>();
   return row ? toRequest(row) : null;
 }
 
@@ -311,14 +359,13 @@ async function readHistory(
 
 async function assertUnderDailyCap(
   db: D1DatabaseLike,
-  table: "requests" | "submissions",
+  table: "requests" | "submissions" | "drafts",
   author: string,
   max: number,
 ): Promise<void> {
-  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   const row = await db
     .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE author = ? AND created_at > ?`)
-    .bind(author, since)
+    .bind(author, daysAgo(1))
     .first<{ n: number }>();
   if ((row?.n ?? 0) >= max) throw new HttpError(429, "You have reached today's limit. Try again tomorrow.");
 }
@@ -374,7 +421,7 @@ function quoteForIssue(text: string): string {
 async function openSubmissionIssue(
   env: CloudflareEnv,
   forgeRepo: string,
-  input: { id: string; name: string; modId: string; upstreamRepo: string; spec: string; summary: string },
+  input: { id: string; name: string; modId: string; upstreamRepo: string; author: string; spec: string; summary: string },
 ): Promise<string | null> {
   if (!env.GITHUB_ISSUES_TOKEN) return null;
   try {
@@ -390,6 +437,8 @@ async function openSubmissionIssue(
       body: JSON.stringify({
         title: `Mod submission: ${input.modId} (${input.upstreamRepo})`,
         body: [
+          `Sent by [${input.author}](https://github.com/${input.author}).`,
+          "",
           `Submission \`${input.id}\` passed the automatic audit: ${input.summary}`,
           "",
           "Import it into a local branch to review it:",
@@ -455,6 +504,30 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     return json(200, { ok: true, service: "forgeware-edge", d1Bound: Boolean(env.DB), totalMods: CATALOG_BUNDLE.length });
   }
 
+  if (method === "GET" && pathname === "/api/auth/login") {
+    const response = startSignIn(request, env);
+    if (!response) throw new HttpError(503, "Signing in is not available right now.");
+    return response;
+  }
+  if (method === "GET" && pathname === "/api/auth/callback") {
+    await enforceLimit(env.READ_LIMITER, request);
+    const db = requireDb(env);
+    await prepareDatabase(db);
+    return finishSignIn(request, env, db);
+  }
+  if (method === "POST" && pathname === "/api/auth/logout") {
+    assertSafePost(request);
+    const db = requireDb(env);
+    await prepareDatabase(db);
+    return signOut(request, db);
+  }
+  if (method === "GET" && pathname === "/api/me") {
+    const db = requireDb(env);
+    await prepareDatabase(db);
+    const user = await currentUser(request, db);
+    return json(200, { user: user && { login: user.login } });
+  }
+
   if (method === "GET" && pathname === "/api/mods") {
     const mods = await Promise.all(
       CATALOG_BUNDLE.map(async ({ specMarkdown: _spec, patchDiff: _patch, ...mod }) => ({
@@ -475,7 +548,7 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
   if (method === "GET" && pathname === "/api/studio") {
     const windowsUrl = await cached<{ url: string | null }>(
       `studio/${encodeURIComponent(forgeRepo)}`,
-      () => 300,
+      ({ url: found }) => (found ? 300 : 60),
       async () => {
         const file = `https://github.com/${forgeRepo}/releases/download/studio-latest/forgeware-studio-windows-x64.exe`;
         const res = await fetch(file, { method: "HEAD", redirect: "manual" }).catch(() => null);
@@ -522,6 +595,7 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     await prepareDatabase(db);
     const rows = await db
       .prepare(`${SELECT_REQUEST} ORDER BY votes DESC, created_at DESC LIMIT 100`)
+      .bind((await currentUser(request, db))?.id ?? "")
       .all<RequestRow>();
     return json(200, { requests: (rows.results ?? []).map(toRequest) });
   }
@@ -530,6 +604,8 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     assertSafePost(request);
     await enforceLimit(env.WRITE_LIMITER, request);
     const db = requireDb(env);
+    await prepareDatabase(db);
+    const author = (await requireUser(request, db)).id;
     const raw = await readJson(request, 32 * 1024);
     let input;
     try {
@@ -537,7 +613,6 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     } catch (err) {
       throw new HttpError(400, err instanceof Error ? err.message : "Check the form and try again.");
     }
-    const author = await visitorId(request, await prepareDatabase(db));
     await assertUnderDailyCap(db, "requests", author, MAX_REQUESTS_PER_DAY);
     const report = await inspect(input.repo);
     if (report.grade === "red") {
@@ -572,7 +647,7 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
         .prepare("INSERT INTO request_votes (request_id, voter, created_at) VALUES (?, ?, ?)")
         .bind(id, author, now),
     ]);
-    return json(201, { request: await findRequest(env, id) });
+    return json(201, { request: await findRequest(env, id, author) });
   }
 
   const requestMatch = /^\/api\/requests\/([a-z0-9]{12})(\/vote)?$/.exec(pathname);
@@ -582,21 +657,25 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
       assertSafePost(request);
       await enforceLimit(env.WRITE_LIMITER, request);
       const db = requireDb(env);
-      const voter = await visitorId(request, await prepareDatabase(db));
+      await prepareDatabase(db);
+      const voter = (await requireUser(request, db)).id;
       if (!(await findRequest(env, id))) throw new HttpError(404, "That request does not exist.");
       await db
         .prepare("INSERT OR IGNORE INTO request_votes (request_id, voter, created_at) VALUES (?, ?, ?)")
         .bind(id, voter, new Date().toISOString())
         .run();
-      return json(200, { request: await findRequest(env, id) });
+      return json(200, { request: await findRequest(env, id, voter) });
     }
     if (method === "GET" && !requestMatch[2]) {
-      const found = await findRequest(env, id);
+      const db = requireDb(env);
+      await prepareDatabase(db);
+      const found = await findRequest(env, id, (await currentUser(request, db))?.id);
       if (!found) throw new HttpError(404, "That request does not exist.");
       return json(200, { request: found });
     }
   }
 
+  // Studio and the CLI leave a draft here. It is only sent once its author signs in and confirms it.
   if (method === "POST" && pathname === "/api/submissions") {
     assertSafePost(request);
     await enforceLimit(env.WRITE_LIMITER, request);
@@ -616,41 +695,93 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     if (!audit.passed) {
       return json(400, { ok: false, error: `The security audit blocked this mod: ${audit.humanSummary}`, audit });
     }
-    const author = await visitorId(request, await prepareDatabase(db));
-    await assertUnderDailyCap(db, "submissions", author, MAX_SUBMISSIONS_PER_DAY);
-    const submissionId = newId();
+    const sender = await visitorId(request, await prepareDatabase(db));
+    await db.prepare("DELETE FROM drafts WHERE created_at < ?").bind(daysAgo(DRAFT_DAYS)).run();
+    await assertUnderDailyCap(db, "drafts", sender, MAX_DRAFTS_PER_DAY);
+    const draftId = crypto.randomUUID().replaceAll("-", "");
     await db
       .prepare(
-        `INSERT INTO submissions (id, mod_id, name, upstream_repo, bundle_json, author, created_at)
+        `INSERT INTO drafts (id, mod_id, name, upstream_repo, bundle_json, author, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
-        submissionId,
+        draftId,
         modId,
         name,
         upstreamRepo,
         JSON.stringify({ config: cfg, specMarkdown, patchDiff, state: body.state ?? null }),
-        author,
+        sender,
         new Date().toISOString(),
       )
       .run();
-    const issueUrl = await openSubmissionIssue(env, forgeRepo, {
-      id: submissionId,
-      name,
-      modId,
-      upstreamRepo,
-      spec: specMarkdown,
-      summary: audit.humanSummary,
-    });
-    if (issueUrl) {
-      await db.prepare("UPDATE submissions SET issue_url = ? WHERE id = ?").bind(issueUrl, submissionId).run();
-    }
+    const confirmUrl = `${url.origin}/submit/${draftId}`;
     return json(201, {
       ok: true,
-      submissionId,
-      issueUrl,
+      confirmUrl,
       audit,
-      message: `${name} was received and is waiting for review (${submissionId}).`,
+      message: `One step left: open ${confirmUrl} and sign in with GitHub to send ${name}.`,
+    });
+  }
+
+  const draftMatch = /^\/api\/drafts\/([a-f0-9]{32})(\/confirm)?$/.exec(pathname);
+  if (draftMatch?.[1] && method === (draftMatch[2] ? "POST" : "GET")) {
+    const db = requireDb(env);
+    await prepareDatabase(db);
+    const findDraft = () =>
+      db
+        .prepare(
+          `SELECT d.id, d.mod_id, d.name, d.upstream_repo, d.bundle_json, d.submission_id, s.issue_url
+           FROM drafts d LEFT JOIN submissions s ON s.id = d.submission_id WHERE d.id = ? AND d.created_at > ?`,
+        )
+        .bind(draftMatch[1], daysAgo(DRAFT_DAYS))
+        .first<DraftRow>();
+    let draft = await findDraft();
+    if (!draft) throw new HttpError(404, "This mod is no longer waiting. Send it again from Studio.");
+    if (draftMatch[2] && !draft.submission_id) {
+      assertSafePost(request);
+      await enforceLimit(env.WRITE_LIMITER, request);
+      const user = await requireUser(request, db);
+      await assertUnderDailyCap(db, "submissions", user.id, MAX_SUBMISSIONS_PER_DAY);
+      const submissionId = newId();
+      // Pressing the button twice must not send it twice
+      const claimed = await db
+        .prepare("UPDATE drafts SET submission_id = ? WHERE id = ? AND submission_id IS NULL RETURNING id")
+        .bind(submissionId, draft.id)
+        .first();
+      if (claimed) {
+        await db
+          .prepare(
+            `INSERT INTO submissions (id, mod_id, name, upstream_repo, bundle_json, author, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(submissionId, draft.mod_id, draft.name, draft.upstream_repo, draft.bundle_json, user.id, new Date().toISOString())
+          .run();
+        const bundle = JSON.parse(draft.bundle_json) as DraftBundle;
+        const issueUrl = await openSubmissionIssue(env, forgeRepo, {
+          id: submissionId,
+          name: draft.name,
+          modId: draft.mod_id,
+          upstreamRepo: draft.upstream_repo,
+          author: user.login,
+          spec: bundle.specMarkdown,
+          summary: auditDiff(bundle.patchDiff, STRICT_SUBMISSION_POLICY).humanSummary,
+        });
+        if (issueUrl) {
+          await db.prepare("UPDATE submissions SET issue_url = ? WHERE id = ?").bind(issueUrl, submissionId).run();
+        }
+      }
+      draft = (await findDraft()) ?? draft;
+    }
+    const { patchDiff, specMarkdown } = JSON.parse(draft.bundle_json) as DraftBundle;
+    return json(200, {
+      draft: {
+        name: draft.name,
+        repo: draft.upstream_repo,
+        patchDiff,
+        specMarkdown,
+        submissionId: draft.submission_id,
+        issueUrl: draft.issue_url,
+      },
     });
   }
 
@@ -659,7 +790,8 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     await prepareDatabase(db);
     const rows = await db
       .prepare(
-        `SELECT id, mod_id AS modId, name, upstream_repo AS upstreamRepo, issue_url AS issueUrl, created_at AS createdAt
+        `SELECT id, mod_id AS modId, name, upstream_repo AS upstreamRepo, issue_url AS issueUrl, created_at AS createdAt,
+           (SELECT login FROM users WHERE users.id = submissions.author) AS author
          FROM submissions ORDER BY created_at DESC LIMIT 50`,
       )
       .all();
@@ -671,11 +803,13 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
     const db = requireDb(env);
     await prepareDatabase(db);
     const row = await db
-      .prepare("SELECT bundle_json FROM submissions WHERE id = ?")
+      .prepare(
+        "SELECT bundle_json, (SELECT login FROM users WHERE users.id = submissions.author) AS author FROM submissions WHERE id = ?",
+      )
       .bind(submissionMatch[1])
-      .first<{ bundle_json: string }>();
+      .first<{ bundle_json: string; author: string | null }>();
     if (!row) throw new HttpError(404, "That submission does not exist.");
-    return json(200, { bundle: JSON.parse(row.bundle_json) as unknown });
+    return json(200, { bundle: JSON.parse(row.bundle_json) as unknown, author: row.author });
   }
 
   if (pathname.startsWith("/api/")) throw new HttpError(404, "Not found.");
@@ -700,6 +834,9 @@ async function handle(request: Request, env: CloudflareEnv, ctx?: WorkerExecutio
         title: "Requested mods · Forgeware",
         description: "Vote for the features open-source apps are missing, or ask for one.",
       });
+    }
+    if (/^\/submit\/[a-f0-9]{32}$/.test(pathname)) {
+      return servePage(env, url, 200, { title: "Send a mod · Forgeware", description: "Check your mod and send it for review." });
     }
     if (pathname === "/studio") {
       return servePage(env, url, 200, {

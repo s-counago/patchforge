@@ -98,6 +98,15 @@ function startMockGitHubApi(v370Sha: string): Promise<{ server: http.Server; bas
       res.end(JSON.stringify(body));
     };
 
+    // GitHub's sign-in page, for someone who always accepts
+    if (pathname === "/login/oauth/authorize") {
+      const query = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+      res.writeHead(302, { Location: `${query.get("redirect_uri")}?code=ok&state=${query.get("state")}` });
+      return res.end();
+    }
+    if (pathname === "/login/oauth/access_token") return json(200, { access_token: "gho_e2e" });
+    if (pathname === "/user") return json(200, { id: 583231, login: "octocat" });
+
     // 🟢 GREEN repo: anomalyco/hex (with mixed releases trap!)
     if (pathname === "/repos/anomalyco/hex") {
       return json(200, {
@@ -266,7 +275,7 @@ async function main(): Promise<void> {
   installFakeAgent(path.join(tempRoot, "bin"));
 
   // The real Worker and the real Studio, talking to each other as they do in production
-  const site = await serveWorker({ DB: memoryD1(), PATCHFORGE_GITHUB_API_BASE: mockGh.baseUrl, FORGEWARE_NPM_PUBLISHED: "1" }, 3798);
+  const site = await serveWorker({ DB: memoryD1(), PATCHFORGE_GITHUB_API_BASE: mockGh.baseUrl, FORGEWARE_NPM_PUBLISHED: "1", GITHUB_OAUTH_BASE: mockGh.baseUrl, GITHUB_CLIENT_ID: "e2e", GITHUB_CLIENT_SECRET: "e2e" }, 3798);
   const closeStudio = startStudioUnderTest(path.join(tempRoot, "home"), site.url);
 
   const cleanup = async () => {

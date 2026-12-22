@@ -69,10 +69,14 @@ legend { padding: 0; }
   .picture { max-height: 340px; }
 }
 @media (max-width: 560px) {
-  .top { flex-wrap: wrap; }
+  .top { flex-wrap: wrap; column-gap: 14px; }
+  .who { display: none; }
   .top nav { order: 3; width: 100%; }
   .brand { margin-right: auto; }
   .history li { grid-template-columns: 64px 1fr; }
   .history a { grid-column: 1 / -1; }
   .request { align-items: start; flex-direction: column; }
 }
+.account { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.band-note { margin: 16px max(5vw, 18px, calc((100vw - 1240px) / 2)); }
+[hidden] { display: none !important; }

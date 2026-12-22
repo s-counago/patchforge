@@ -54,6 +54,16 @@ before(async () => {
         feedRelease("3.9.1", "2026-12-19T12:45:00Z"),
       ]);
     }
+    if (pathname === "/login/oauth/access_token") {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      const { code, client_secret: secret } = JSON.parse(raw) as { code: string; client_secret: string };
+      return send(200, secret === "secret" && /^\d+$/.test(code) ? { access_token: `gho_${code}` } : { error: "bad_verification_code" });
+    }
+    if (pathname === "/user") {
+      const id = Number(req.headers.authorization?.replace("Bearer gho_", ""));
+      return send(200, { id, login: `person${id}` });
+    }
     if (pathname === "/repos/anomalyco/hex") {
       return send(200, { full_name: "anomalyco/hex", default_branch: "dev", language: "Rust", archived: false, license: { spdx_id: "MIT" } });
     }
@@ -73,8 +83,16 @@ after(() => github.close());
 
 function site(extra: Partial<CloudflareEnv> = {}) {
   const DB = memoryD1();
-  const env: CloudflareEnv = { ASSETS: webAssets, DB, PATCHFORGE_GITHUB_API_BASE: githubUrl, ...extra };
-  const get = (path: string) => worker.fetch(new Request(SITE + path), env);
+  const env: CloudflareEnv = {
+    ASSETS: webAssets,
+    DB,
+    PATCHFORGE_GITHUB_API_BASE: githubUrl,
+    GITHUB_OAUTH_BASE: githubUrl,
+    GITHUB_CLIENT_ID: "client",
+    GITHUB_CLIENT_SECRET: "secret",
+    ...extra,
+  };
+  const get = (path: string, cookie = "") => worker.fetch(new Request(SITE + path, { headers: { Cookie: cookie } }), env);
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     worker.fetch(
       new Request(SITE + path, {
@@ -84,7 +102,15 @@ function site(extra: Partial<CloudflareEnv> = {}) {
       }),
       env,
     );
-  return { DB, get, post };
+  /** Goes through the whole GitHub sign-in as the person with this id. */
+  const signIn = async (id: number, next = "/requests") => {
+    const start = await get(`/api/auth/login?next=${encodeURIComponent(next)}`);
+    const state = new URL(start.headers.get("location")!).searchParams.get("state");
+    const back = await get(`/api/auth/callback?code=${id}&state=${state}`, start.headers.getSetCookie()[0]!.split(";")[0]);
+    const session = back.headers.getSetCookie().find((c) => c.startsWith("__Host-session="));
+    return { Cookie: session?.split(";")[0] ?? "", session: session ?? "", location: back.headers.get("location") ?? "" };
+  };
+  return { DB, get, post, signIn };
 }
 
 const ASK = {
@@ -131,12 +157,12 @@ test("downloads survive GitHub refusing API calls", async () => {
 });
 
 test("hostile request text is stored as text and never becomes a command", async () => {
-  const { post } = site();
+  const { post, signIn } = site();
   const res = await post("/api/requests", {
     ...ASK,
     body: 'Add dark mode $(calc.exe) `whoami` "; rm -rf ~ #',
     platforms: ["windows-x64; calc.exe #", "linux-x64"],
-  });
+  }, await signIn(1));
   assert.equal(res.status, 201);
   const raw = await res.text();
   assert.doesNotMatch(raw, /npx|command/i);
@@ -145,33 +171,80 @@ test("hostile request text is stored as text and never becomes a command", async
   assert.equal(request.body, 'Add dark mode $(calc.exe) `whoami` "; rm -rf ~ #');
 });
 
-test("each visitor has one vote, and addresses are not stored", async () => {
-  const { DB, get, post } = site();
-  const { id, votes } = await readRequest(await post("/api/requests", ASK));
-  assert.equal(votes, 1, "asking counts as the first vote");
-  const vote = async (ip: string) => (await readRequest(await post(`/api/requests/${id}/vote`, {}, { "cf-connecting-ip": ip }))).votes;
-  assert.equal(await vote("203.0.113.1"), 1);
-  assert.equal(await vote("203.0.113.2"), 2);
-  assert.equal(await vote("203.0.113.2"), 2);
-  assert.equal(await vote("2001:db8:1:2::5"), 3);
-  assert.equal(await vote("2001:db8:1:2:ffff::9"), 3, "one IPv6 network is one visitor");
-  assert.doesNotMatch(JSON.stringify(DB.raw.prepare("SELECT * FROM request_votes").all()), /203\.0|2001:db8/);
-  assert.equal((await post("/api/requests/aaaaaaaaaaaa/vote", {})).status, 404);
-  const { requests } = (await (await get("/api/requests")).json()) as { requests: ModRequest[] };
-  assert.equal(requests[0]?.votes, 3);
+test("signing in keeps no GitHub token, and the session is only stored as a hash", async () => {
+  const { DB, get, post, signIn } = site();
+  const { Cookie, session, location } = await signIn(7, "/requests#ask");
+  assert.equal(location, "/requests#ask");
+  assert.match(session!, /HttpOnly; SameSite=Lax; .*Secure/);
+  assert.deepEqual(await (await get("/api/me", Cookie)).json(), { user: { login: "person7" } });
+  const stored = JSON.stringify([DB.raw.prepare("SELECT * FROM sessions").all(), DB.raw.prepare("SELECT * FROM users").all()]);
+  assert.doesNotMatch(stored, /gho_/);
+  assert.ok(!stored.includes(Cookie.split("=")[1]!));
+
+  assert.equal((await post("/api/auth/logout", {}, { Cookie })).status, 200);
+  assert.deepEqual(await (await get("/api/me", Cookie)).json(), { user: null });
+
+  const later = await signIn(7);
+  DB.raw.prepare("UPDATE sessions SET expires_at = '2020-01-01T00:00:00.000Z'").run();
+  assert.deepEqual(await (await get("/api/me", later.Cookie)).json(), { user: null });
 });
 
-test("publishing is capped per day and rate limited", async () => {
-  const { post } = site();
-  for (let i = 0; i < 5; i++) assert.equal((await post("/api/requests", ASK)).status, 201);
-  assert.equal((await post("/api/requests", ASK)).status, 429);
-  assert.equal((await post("/api/requests", ASK, { "cf-connecting-ip": "198.51.100.7" })).status, 201);
+test("sign-in rejects forged callbacks and never leaves the site", async () => {
+  const { get, signIn } = site();
+  const start = await get("/api/auth/login");
+  const cookie = start.headers.getSetCookie()[0]!.split(";")[0]!;
+  const state = new URL(start.headers.get("location")!).searchParams.get("state");
+  for (const [query, sent] of [
+    [`code=7&state=${state}`, ""],
+    ["code=7&state=other", cookie],
+    ["code=7&state=", "signin="],
+    [`code=bad&state=${state}`, cookie],
+    [`error=access_denied&state=${state}`, cookie],
+  ] as const) {
+    const res = await get(`/api/auth/callback?${query}`, sent);
+    assert.equal(res.headers.get("location"), "/?signin=failed", query);
+    assert.ok(!res.headers.getSetCookie().some((c) => c.includes("session=")));
+  }
+  for (const next of ["https://evil.example/x", "//evil.example", "/\\evil.example", "/.//evil.example", "javascript:alert(1)"]) {
+    assert.equal((await signIn(7, next)).location, "/", next);
+  }
+  assert.equal((await site({ GITHUB_CLIENT_ID: undefined }).get("/api/auth/login")).status, 503);
+});
+
+test("each account has one vote, and visitors have none", async () => {
+  const { get, post, signIn } = site();
+  const [one, two] = [await signIn(1), await signIn(2)];
+  const created = await readRequest(await post("/api/requests", ASK, one));
+  assert.equal(created.votes, 1, "asking counts as the first vote");
+  assert.equal(created.author, "person1");
+  assert.equal(created.voted, true);
+  const vote = async (cookie: string) => await post(`/api/requests/${created.id}/vote`, {}, { Cookie: cookie });
+  assert.equal((await vote("")).status, 401);
+  assert.equal((await vote("__Host-session=made-up")).status, 401);
+  assert.equal((await readRequest(await vote(one.Cookie))).votes, 1);
+  assert.equal((await readRequest(await vote(two.Cookie))).votes, 2);
+  assert.equal((await readRequest(await vote((await signIn(2)).Cookie))).votes, 2, "a second session is the same person");
+  assert.equal((await post("/api/requests/aaaaaaaaaaaa/vote", {}, one)).status, 404);
+  const list = async (cookie?: string) => ((await (await get("/api/requests", cookie)).json()) as { requests: ModRequest[] }).requests[0];
+  assert.equal((await list())?.voted, false);
+  assert.equal((await list(two.Cookie))?.voted, true);
+});
+
+test("publishing needs an account, is capped per day and rate limited", async () => {
+  const { post, signIn } = site();
+  assert.equal((await post("/api/requests", ASK)).status, 401);
+  const one = await signIn(1);
+  for (let i = 0; i < 5; i++) assert.equal((await post("/api/requests", ASK, one)).status, 201);
+  assert.equal((await post("/api/requests", ASK, one)).status, 429);
+  assert.equal((await post("/api/requests", ASK, await signIn(2))).status, 201);
   const limited = site({ WRITE_LIMITER: { limit: async () => ({ success: false }) } });
   assert.equal((await limited.post("/api/requests", ASK)).status, 429);
 });
 
 test("requests are refused when they are incomplete, unlicensed, unknown or cross-origin", async () => {
-  const { get, post } = site();
+  const { get, post: send, signIn } = site();
+  const { Cookie } = await signIn(1);
+  const post = (path: string, body: unknown, headers = {}) => send(path, body, { Cookie, ...headers });
   assert.equal((await post("/api/requests", { ...ASK, repo: "not a repo" })).status, 400);
   assert.equal((await post("/api/requests", { ...ASK, body: "short" })).status, 400);
   assert.equal((await post("/api/requests", { ...ASK, repo: "example/closed" })).status, 422);
@@ -199,18 +272,43 @@ const BUNDLE = {
   patchDiff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n pub fn a() {}\n+pub fn b() {}\n",
 };
 
-test("submissions open an issue for review and can be fetched again", async () => {
+test("a mod is only sent once its author signs in and confirms it", async () => {
   issuesOpened.length = 0;
-  const { get, post } = site({ GITHUB_ISSUES_TOKEN: "test-token" });
+  const { get, post, signIn } = site({ GITHUB_ISSUES_TOKEN: "test-token" });
+  // Studio's server sends no Origin and no cookie
   const res = await post("/api/submissions", BUNDLE);
   assert.equal(res.status, 201);
-  const { submissionId, issueUrl } = (await res.json()) as { submissionId: string; issueUrl: string };
-  assert.equal(issueUrl, "https://github.com/s-counago/patchforge/issues/9");
-  assert.match(issuesOpened[0]!.body, new RegExp(`submissions:import -- ${submissionId}`));
+  const { confirmUrl } = (await res.json()) as { confirmUrl: string };
+  const draft = confirmUrl.replace(`${SITE}/submit/`, "/api/drafts/");
+  assert.equal((await get(new URL(confirmUrl).pathname)).status, 200);
+  assert.equal((await post(`${draft}/confirm`, {})).status, 401);
+  assert.deepEqual(await (await get("/api/submissions")).json(), { submissions: [] });
+  assert.equal(issuesOpened.length, 0);
+
+  const one = await signIn(1);
+  assert.equal((await post(`${draft}/confirm`, {}, { ...one, Origin: "https://evil.example" })).status, 403);
+  const [first] = await Promise.all([post(`${draft}/confirm`, {}, one), post(`${draft}/confirm`, {}, one)]);
+  assert.equal(first.status, 200);
+  const { draft: sent } = (await (await get(draft)).json()) as { draft: { submissionId: string; issueUrl: string } };
+  assert.equal(sent.issueUrl, "https://github.com/s-counago/patchforge/issues/9");
+  assert.equal(issuesOpened.length, 1, "pressing twice sends it once");
+  assert.match(issuesOpened[0]!.body, /Sent by \[person1\]/);
+  assert.match(issuesOpened[0]!.body, new RegExp(`submissions:import -- ${sent.submissionId}`));
   assert.equal(issuesOpened[0]!.body.match(/^~~~~/gm)?.length, 2, "submitted text cannot close the quote");
-  const { bundle } = (await (await get(`/api/submissions/${submissionId}`)).json()) as { bundle: Record<string, unknown> };
+  const { bundle, author } = (await (await get(`/api/submissions/${sent.submissionId}`)).json()) as { bundle: Record<string, unknown>; author: string };
+  assert.equal(author, "person1");
   assert.equal(bundle.patchDiff, BUNDLE.patchDiff);
   assert.equal(bundle.relativeModPath, undefined, "the submitter does not choose the path");
+});
+
+test("drafts expire, are capped and do not store addresses", async () => {
+  const { DB, get, post } = site();
+  const { confirmUrl } = (await (await post("/api/submissions", BUNDLE)).json()) as { confirmUrl: string };
+  assert.doesNotMatch(JSON.stringify(DB.raw.prepare("SELECT * FROM drafts").all()), /203\.0/);
+  DB.raw.prepare("UPDATE drafts SET created_at = '2020-01-01T00:00:00.000Z'").run();
+  assert.equal((await get(confirmUrl.replace(`${SITE}/submit/`, "/api/drafts/"))).status, 404);
+  for (let i = 0; i < 20; i++) assert.equal((await post("/api/submissions", BUNDLE)).status, 201);
+  assert.equal((await post("/api/submissions", BUNDLE)).status, 429);
 });
 
 test("submissions cannot relax the audit policy", async () => {
@@ -223,8 +321,8 @@ test("submissions cannot relax the audit policy", async () => {
 });
 
 test("pages carry their own link preview, with user text escaped", async () => {
-  const { get, post } = site();
-  const { id } = await readRequest(await post("/api/requests", { ...ASK, title: 'x</title><script>alert("1")</script>' }));
+  const { get, post, signIn } = site();
+  const { id } = await readRequest(await post("/api/requests", { ...ASK, title: 'x</title><script>alert("1")</script>' }, await signIn(1)));
   const html = await (await get(`/requests/${id}`)).text();
   assert.doesNotMatch(html, /<script>alert/);
   assert.match(html, /<title>x&lt;\/title&gt;/);

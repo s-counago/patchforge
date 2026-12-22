@@ -39,8 +39,8 @@ Lista viva de decisiones de producto, técnicas y legales. Las Fases 0–3 y la 
 ## 4. Seguridad, moderación y legalidad
 - [x] **Puerta de publicación al catálogo Normi (ACTIVA):** revisión humana por PR sobre `mods/` + auditoría estática automática en CI (`ci.yml`) + revisión humana también cuando Tier 2 reescribe un parche en CI.
 - [x] **Agentes locales endurecidos (DECIDIDO e IMPLEMENTADO):** lista cerrada con permisos mínimos y rutas absolutas. Detalle en `docs/LOCAL_AGENTS.md`.
-- [ ] **Claude dentro de Studio:** confirmar con Anthropic que iniciar el Claude Code de cada usuario desde una app de terceros encaja en sus términos (ver `docs/LOCAL_AGENTS.md`).
-- [x] **Límites de abuso en endpoints públicos (IMPLEMENTADO):** límite por minuto en Cloudflare, 5 peticiones y 10 envíos al día por visitante, un voto por visitante. GitHub OAuth queda como opción si aparece spam.
+- [x] **Claude dentro de Studio (DECIDIDO):** se ofrece. Cada persona usa su propia app oficial y su propio plan en su ordenador, con un aviso de que Forgeware no tiene relación con Anthropic, OpenAI ni Google.
+- [x] **Límites de abuso en endpoints públicos (IMPLEMENTADO):** límite por minuto en Cloudflare, 5 peticiones y 10 envíos al día por cuenta, un voto por persona. Pedir, votar y enviar mods exige entrar con GitHub, sin permisos sobre la cuenta (`src/cloudflare/accounts.ts`).
 - [ ] **Marcas registradas y licencias:** mantener nombres diferenciados (`Hex+ (Community Mod)`), enlace visible al upstream y su licencia, y mecanismo rápido de *opt-out* para autores.
 
 ## 5. Escalado a varios mods y monetización

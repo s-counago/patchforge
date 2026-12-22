@@ -56,7 +56,7 @@ export async function serveWorker(env: CloudflareEnv, port = 0): Promise<{ url: 
       }),
       { ASSETS: webAssets, ...env },
     );
-    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.writeHead(response.status, { ...Object.fromEntries(response.headers), "set-cookie": response.headers.getSetCookie() });
     res.end(Buffer.from(await response.arrayBuffer()));
   });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));

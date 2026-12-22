@@ -15,7 +15,8 @@ const site = (process.env.FORGEWARE_SERVER_URL ?? "https://forgeware.sejio.compu
 
 const res = await fetch(`${site}/api/submissions/${id}`);
 if (!res.ok) throw new Error(`${site} answered ${res.status}`);
-const { bundle } = (await res.json()) as {
+const { bundle, author } = (await res.json()) as {
+  author: string | null;
   bundle: { config: unknown; specMarkdown: string; patchDiff: string };
 };
 
@@ -40,7 +41,7 @@ fs.writeFileSync(path.join(target, "mod.yaml"), YAML.stringify(config));
 fs.writeFileSync(path.join(target, "spec.md"), bundle.specMarkdown);
 fs.writeFileSync(path.join(target, "patch.diff"), bundle.patchDiff);
 
-console.log(`Imported into ${target}\n${audit.humanSummary}\n`);
+console.log(`Imported into ${target}, sent by https://github.com/${author}\n${audit.humanSummary}\n`);
 console.log("Read these before you commit. CI would run them as written:");
 for (const [name, spec] of Object.entries(config.platforms)) {
   console.log(`  ${name}: test=${spec.testCommand ?? "none"} build=${spec.buildCommand ?? "none"}`);

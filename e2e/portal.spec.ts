@@ -1,163 +1,89 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test.describe("PatchForge Portal — Suite E2E completa", () => {
-  test("Catálogo Normi carga con SSE en vivo y muestra modal Spec + Diff", async ({ page }) => {
-    const consoleErrors: string[] = [];
-    page.on("pageerror", (err) => consoleErrors.push(err.message));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
+const STUDIO = "http://127.0.0.1:3737/";
 
-    await page.goto("/");
-
-    // Stream SSE conectado
-    await expect(page.locator("#live-status-text")).toContainText("En vivo");
-
-    // Tarjeta de Hex+ en Catálogo
-    const hexCard = page.locator(".mod-card").filter({ hasText: "Hex+ Auto-Log Diario en Markdown" });
-    await expect(hexCard).toBeVisible();
-    await expect(hexCard).toContainText("🟢 Verificado");
-    await expect(hexCard).toContainText("anomalyco/hex @ v3.6.0");
-    await expect(hexCard).toContainText("windows-x64");
-    await expect(hexCard).toContainText("sin llamadas de red");
-    await expect(hexCard).toContainText("sin dependencias nuevas");
-
-    // Botón de descarga directa .exe + SHA-256 + log público de build
-    const downloadLink = hexCard.getByRole("link", { name: /Descargar \.exe \(v3\.7\.0\)/ });
-    await expect(downloadLink).toBeVisible();
-    await expect(downloadLink).toHaveAttribute("href", /hex-daily-log-3\.7\.0-windows-x64\.exe$/);
-    await expect(hexCard).toContainText("25.0 MB");
-    await expect(hexCard).toContainText("SHA-256:");
-    await expect(hexCard).toContainText("e3b0c44298fc");
-    await expect(hexCard.getByRole("link", { name: /Log de build público/ })).toBeVisible();
-
-    // Abrir modal Spec + Diff
-    await hexCard.getByRole("button", { name: "Ver Spec y Diff" }).click();
-    const modal = page.locator("#mod-modal");
-    await expect(modal).toBeVisible();
-    await expect(modal).toContainText("HexLogs");
-    await expect(modal).toContainText("daily_markdown_log.rs");
-    await expect(modal).toContainText("Auditoría estática:");
-
-    // Cerrar modal
-    await page.locator("#modal-close").click();
-    await expect(modal).toBeHidden();
-
-    expect(consoleErrors).toEqual([]);
+function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
   });
+  return errors;
+}
 
-  test("Inspector clasifica 🟢 / 🟡 / 🔴 correctamente, cachea en SQLite y oculta acción en 🔴", async ({
-    page,
-  }) => {
-    await page.goto("/");
-    await page.getByRole("tab", { name: /Inspector/ }).click();
+test("a visitor finds a mod, checks it and gets the download", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Open-source apps, with the feature you were missing");
+  await expect(page.getByRole("link", { name: "Download for Windows" })).toHaveAttribute("href", /3\.7\.0-windows-x64\.exe$/);
 
-    // 1. 🟢 anomalyco/hex (usando el chip rápido)
-    await page.getByRole("button", { name: "anomalyco/hex" }).click();
-    const result = page.locator("#inspect-result");
-    await expect(result).toContainText("🟢 COMPATIBLE TOTAL");
-    await expect(result).toContainText("v3.7.0");
-    await expect(result).toContainText("dev");
-    await expect(result).toContainText("MIT");
-    await expect(result).toContainText("tagPattern");
-    await expect(result).toContainText("Consultado en vivo desde GitHub");
-    await expect(result.getByRole("button", { name: /Pedir \/ crear un mod/ })).toBeVisible();
+  await page.getByRole("link", { name: "What it does and how to install it" }).click();
+  await expect(page).toHaveURL(/\/mods\/hex-daily-markdown-log$/);
+  await expect(page.getByText("Windows protected your PC")).toBeVisible();
+  await page.getByText("See the exact code change").click();
+  await expect(page.locator(".diff .add").filter({ hasText: "append_draft_default" }).first()).toBeVisible();
 
-    // 2. Segunda consulta al mismo repo → servida desde caché SQLite
-    await page.getByRole("button", { name: "Analizar repo" }).click();
-    await expect(result).toContainText("Resultado cacheado (10 min)");
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Ready to download" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
-    // 3. 🟡 Repo con google-services.json
-    await page.locator("#inspect-repo").fill("example/foss-push-app");
-    await page.getByRole("button", { name: "Analizar repo" }).click();
-    await expect(result).toContainText("🟡 COMPATIBLE CON MATICES");
-    await expect(result).toContainText("google-services.json");
-    await expect(result.getByRole("button", { name: /Pedir \/ crear un mod/ })).toBeVisible();
+test("the site switches to Spanish and remembers it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Español" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Apps open source, con la función que echabas en falta");
+  await expect(page.getByRole("link", { name: "Diario en Markdown para Hex" })).toBeVisible();
+  await page.goto("/requests");
+  await expect(page.locator("html")).toHaveAttribute("lang", "es");
+});
 
-    // 4. 🔴 Repo sin licencia open-source → bloqueado, sin botón de crear mod
-    await page.locator("#inspect-repo").fill("https://github.com/example/closed-app");
-    await page.getByRole("button", { name: "Analizar repo" }).click();
-    await expect(result).toContainText("🔴 INCOMPATIBLE");
-    await expect(result).toContainText("licencia open-source");
-    await expect(result.getByRole("button", { name: /Pedir \/ crear un mod/ })).toHaveCount(0);
-  });
+test("an issue becomes a request, and Studio builds, shows and sends it", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/requests");
+  await page.getByLabel("Is there already a GitHub issue for it?").fill("https://github.com/anomalyco/hex/issues/42");
+  await page.getByRole("button", { name: "Fill in" }).click();
+  await expect(page.getByLabel("Name of the feature")).toHaveValue("Mute Discord while dictating");
+  await page.getByRole("button", { name: "Publish request" }).click();
+  await expect(page.getByRole("button", { name: /You voted/ })).toBeDisabled();
+  await expect(page.locator("body")).not.toContainText("npx");
 
-  test("Sincronizar ahora ejecuta git clone + tier1-3way real (v3.6.0 → v3.7.0) y actualiza semáforo por SSE", async ({
-    page,
-  }) => {
-    await page.goto("/");
+  await page.getByRole("link", { name: "Open in Studio" }).click();
+  await expect(page).toHaveURL(new RegExp(`^${STUDIO}#request=`));
+  await expect(page.getByText("This text was written by someone else")).toBeVisible();
+  await expect(page.getByRole("radio", { name: /Claude Code/ })).toBeChecked();
+  await expect(page.getByRole("radio", { name: /Codex/ })).toBeDisabled();
+  await page.getByRole("button", { name: "Create mod" }).click();
 
-    const hexCard = page.locator(".mod-card").filter({ hasText: "Hex+ Auto-Log Diario en Markdown" });
-    await expect(hexCard).toBeVisible();
+  // A real clone, a stand-in agent, the real audit
+  await expect(page.getByRole("heading", { name: "Read the change before you send it" })).toBeVisible();
+  await expect(page.locator(".diff .add")).toHaveText("+added by the mod");
+  await page.getByRole("button", { name: "Send for review" }).click();
+  await expect(page.getByRole("heading", { name: "Sent for review" })).toBeVisible();
+  const { submissions } = (await (await page.request.get("http://127.0.0.1:3798/api/submissions")).json()) as {
+    submissions: Array<{ modId: string }>;
+  };
+  expect(submissions.map((s) => s.modId)).toEqual(["hex-mute-discord-while-dictating"]);
 
-    // Dispara sync real (clona repo Git local v3.7.0, falla apply directo por `mod persistence;`,
-    // hace fetch del tag base v3.6.0 y resuelve con tier1-3way a $0!)
-    await hexCard.getByRole("button", { name: "Sincronizar ahora" }).click();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Sent for review" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
-    // Debe cambiar automáticamente a la pestaña Cola y Semáforo
-    await expect(page.locator("#tab-queue")).toHaveClass(/active/);
+test("an app without an open-source licence is refused with the reason", async ({ page }) => {
+  await page.goto("/requests");
+  await page.getByLabel("App repository on GitHub").fill("example/closed-app");
+  await page.getByLabel("Name of the feature").fill("Dark mode");
+  await page.getByLabel("What should it do?").fill("Add a dark theme to every screen.");
+  await page.getByRole("button", { name: "Publish request" }).click();
+  await expect(page.getByRole("alert")).toContainText("no open-source licence");
+  await expect(page.getByRole("button", { name: "Publish request" })).toBeEnabled();
+});
 
-    const jobCard = page.locator("#job-list article.card").filter({ hasText: "Sync · hex-daily-markdown-log" }).first();
-    await expect(jobCard).toBeVisible();
-
-    // Sin recargar página, SSE debe empujar el estado final 🟢 Luz verde
-    await expect(jobCard).toContainText("🟢 Luz verde");
-    await expect(jobCard).toContainText("anomalyco/hex @ v3.7.0");
-    await expect(jobCard).toContainText("Tier: tier1-3way");
-    await expect(jobCard).toContainText("Intentos IA: 0");
-    await expect(jobCard).toContainText("Coste est.: $0");
-
-    // Los 4 pasos del semáforo deben estar en estado done
-    await expect(jobCard.locator(".stepper .step.done")).toHaveCount(4);
-
-    // Logs desplegables contienen los eventos reales del flujo
-    await jobCard.locator("details.logs summary").click();
-    await expect(jobCard.locator(".log-pre")).toContainText("tier1-3way");
-  });
-
-  test("Flujo Power User (CLI local compliant) + bloqueo 🔴 + persistencia SQLite tras recarga", async ({
-    page,
-  }) => {
-    await page.goto("/");
-
-    // Desde Inspector -> botón "Pedir / crear un mod" pre-rellena el formulario
-    await page.getByRole("tab", { name: /Inspector/ }).click();
-    await page.getByRole("button", { name: "anomalyco/hex" }).click();
-    await page.getByRole("button", { name: /Pedir \/ crear un mod/ }).click();
-
-    await expect(page.locator("#tab-creator")).toHaveClass(/active/);
-    await expect(page.locator("#req-repo")).toHaveValue("anomalyco/hex");
-
-    // Crear petición usando suscripción propia (codex CLI local)
-    await page.locator("#req-name").fill("Pausar Discord");
-    await page
-      .locator("#req-prompt")
-      .fill("Silenciar automáticamente Discord y juegos sin controles multimedia al empezar a dictar.");
-    await page.locator("#req-local-cli").selectOption("codex");
-    await page.getByRole("button", { name: "Encolar y validar petición" }).click();
-
-    await expect(page.locator("#tab-queue")).toHaveClass(/active/);
-    const cliJobCard = page.locator("#job-list article.card").filter({ hasText: "hex-pausar-discord" }).first();
-    await expect(cliJobCard).toContainText("💻 Listo para tu CLI local");
-    await expect(cliJobCard.locator(".cmd-box code")).toContainText("npx forgeware create anomalyco/hex");
-    await expect(cliJobCard.locator(".cmd-box code")).toContainText("--agent local-cli --local-cli codex --submit");
-
-    // Probar también envío de repo 🔴 incompatible en el creador → debe bloquearse
-    await page.getByRole("tab", { name: /Pedir \/ Crear Mod/ }).click();
-    await page.locator("#req-repo").fill("example/closed-app");
-    await page.locator("#req-name").fill("Intento Cerrado");
-    await page.locator("#req-prompt").fill("Intentar crear un mod sobre un repositorio sin licencia open source.");
-    await page.getByRole("button", { name: "Encolar y validar petición" }).click();
-
-    await expect(page.locator("#tab-queue")).toHaveClass(/active/);
-    const redJobCard = page.locator("#job-list article.card").filter({ hasText: "closed-app-intento-cerrado" }).first();
-    await expect(redJobCard).toContainText("🔴 Bloqueado");
-    await expect(redJobCard).toContainText("INCOMPATIBLE");
-
-    // Recarga completa del navegador → SQLite mantiene todo el historial en la cola
-    await page.reload();
-    await page.getByRole("tab", { name: /Cola y Semáforo/ }).click();
-    await expect(page.locator("#job-list article.card").filter({ hasText: "hex-pausar-discord" }).first()).toBeVisible();
-    await expect(page.locator("#job-list article.card").filter({ hasText: "closed-app-intento-cerrado" }).first()).toBeVisible();
-  });
+test("pages fit a phone without sideways scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  for (const path of ["/", "/mods/hex-daily-markdown-log", "/requests", "/studio", STUDIO]) {
+    await page.goto(path);
+    await expect(page.locator("#page h1")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(360);
+  }
 });

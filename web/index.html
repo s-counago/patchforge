@@ -1,212 +1,38 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Forgeware — Software Open Source Forjado a Medida</title>
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%2334d399'/%3E%3C/svg%3E"
-    />
-    <link rel="stylesheet" href="/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!--meta-->
+    <title>Forgeware</title>
+    <meta name="description" content="Open-source apps with the feature you were missing. Every mod is rebuilt and tested when the app updates." />
+    <meta property="og:title" content="Forgeware" />
+    <meta property="og:description" content="Open-source apps with the feature you were missing. Every mod is rebuilt and tested when the app updates." />
+    <!--/meta-->
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://forgeware.sejio.computer/share.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/base.css" />
+    <link rel="stylesheet" href="/site.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand">
-          <span class="brand-dot" aria-hidden="true"></span>
-          <div>
-            <strong>Forgeware</strong>
-            <span class="brand-sub">Software vivo · Open Source comunitario</span>
-          </div>
-        </div>
-        <div class="live-status" id="live-status">
-          <span class="pulse"></span>
-          <span id="live-status-text">Conectando...</span>
-        </div>
-      </div>
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="catalog" role="tab">Catálogo (Normi)</button>
-        <button class="tab" data-tab="inspector" role="tab">Inspector 🟢/🟡/🔴</button>
-        <button class="tab" data-tab="creator" role="tab">Pedir / Crear Mod</button>
-        <button class="tab" data-tab="queue" role="tab">
-          Cola y Semáforo <span class="tab-count" id="queue-count">0</span>
-        </button>
+    <header class="top">
+      <a class="brand" href="/"><img src="/icon.svg" alt="" width="32" height="32" />Forgeware</a>
+      <nav aria-label="Main">
+        <a href="/#mods" data-t="navMods"></a>
+        <a href="/requests" data-t="navRequests"></a>
+        <a href="/studio">Studio</a>
       </nav>
+      <button class="text-button" id="language" type="button"></button>
     </header>
-
-    <main class="container">
-      <!-- TAB 1: CATÁLOGO NORMI -->
-      <section class="panel active" id="tab-catalog">
-        <div class="section-head">
-          <div>
-            <h1>Apps mejoradas por la comunidad</h1>
-            <p class="muted">
-              1 build verificado compartido para todos. Sin forks rotos, sin configurar SDKs y con auditoría de seguridad visible.
-            </p>
-          </div>
-          <button class="btn btn-secondary" id="btn-refresh-catalog">Actualizar lista</button>
-        </div>
-        <div class="card-grid" id="catalog-grid">
-          <div class="empty-state">Cargando catálogo...</div>
-        </div>
-      </section>
-
-      <!-- TAB 2: INSPECTOR -->
-      <section class="panel" id="tab-inspector">
-        <div class="section-head">
-          <div>
-            <h1>Inspector profundo de compatibilidad 🟢 / 🟡 / 🔴</h1>
-            <p class="muted">
-              Analiza el árbol del repo, secretos en <code>.github/workflows</code>, SDKs de terceros (Play Integrity, Firebase, Supabase, Clerk...) y <code>.env.example</code> sin clonar código.
-            </p>
-          </div>
-        </div>
-
-        <form class="inline-form" id="inspect-form">
-          <input
-            type="text"
-            id="inspect-repo"
-            placeholder="ej. anomalyco/hex o https://github.com/anomalyco/hex"
-            required
-          />
-          <button type="submit" class="btn btn-primary" id="btn-inspect">Analizar repo</button>
-        </form>
-
-        <div class="quick-chips">
-          <span class="muted">Probar rápido:</span>
-          <button type="button" class="chip" data-fill-repo="anomalyco/hex">anomalyco/hex</button>
-        </div>
-
-        <div id="inspect-result" class="mt-lg"></div>
-      </section>
-
-      <!-- TAB 3: PEDIR / CREAR MOD -->
-      <section class="panel" id="tab-creator">
-        <div class="section-head">
-          <div>
-            <h1>Pedir o contribuir un Mod (Power User)</h1>
-            <p class="muted">
-              Compatible 100% con los ToS: usa tu suscripción de Claude / Codex / Gemini desde tu propio CLI local, o créditos BYOK/OpenRouter con tope duro de gasto ($0.50).
-            </p>
-          </div>
-        </div>
-
-        <form class="card form-stack" id="request-mod-form">
-          <div class="form-row">
-            <label>
-              Repositorio GitHub (upstream)
-              <input
-                type="text"
-                id="req-repo"
-                placeholder="anomalyco/hex"
-                required
-              />
-            </label>
-            <label>
-              Nombre corto del mod
-              <input
-                type="text"
-                id="req-name"
-                placeholder="ej. Auto-Log Markdown"
-                required
-              />
-            </label>
-          </div>
-
-          <label>
-            ¿Qué función quieres añadir o cambiar?
-            <textarea
-              id="req-prompt"
-              rows="4"
-              placeholder="Ej: Cuando termine cada dictado, guardar automáticamente la transcripción con hora y app activa en %USERPROFILE%\HexLogs\YYYY-MM-DD.md."
-              required
-            ></textarea>
-          </label>
-
-          <div class="form-row">
-            <div>
-              <span class="field-label">Plataformas objetivo</span>
-              <div class="checkbox-group">
-                <label class="checkbox-pill"><input type="checkbox" name="platform" value="windows-x64" checked /> Windows x64</label>
-                <label class="checkbox-pill"><input type="checkbox" name="platform" value="linux-x64" /> Linux x64</label>
-                <label class="checkbox-pill"><input type="checkbox" name="platform" value="android-arm64" /> Android (F-Droid)</label>
-              </div>
-            </div>
-
-            <div>
-              <span class="field-label">¿Cómo quieres hacerlo?</span>
-              <div class="radio-stack">
-                <label class="radio-card">
-                  <input type="radio" name="aiMode" value="local-cli" checked />
-                  <div>
-                    <strong>Construirlo con mi CLI local (sin clonar Forgeware)</strong>
-                    <span>Ejecutas <code>npx forgeware create ... --submit</code> en cualquier carpeta con tu <code>claude</code>, <code>codex</code> o <code>gemini</code>.</span>
-                  </div>
-                </label>
-                <label class="radio-card">
-                  <input type="radio" name="aiMode" value="community" />
-                  <div>
-                    <strong>Solo pedirlo a la comunidad (0 terminal · Normi)</strong>
-                    <span>Se guarda en el tablón público de Forgeware para que otros lo voten y un creador lo fabrique.</span>
-                  </div>
-                </label>
-                <label class="radio-card">
-                  <input type="radio" name="aiMode" value="openrouter" />
-                  <div>
-                    <strong>OpenRouter / API Key (BYOK)</strong>
-                    <span>Comando standalone con créditos OpenRouter y circuit breaker ($0.50 máx., 3 intentos).</span>
-                  </div>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <div id="local-cli-picker" class="form-row">
-            <label>
-              CLI local preferido
-              <select id="req-local-cli">
-                <option value="claude">claude (Claude Code)</option>
-                <option value="codex">codex (OpenAI Codex CLI)</option>
-                <option value="gemini">gemini (Gemini CLI)</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="form-actions">
-            <button type="submit" class="btn btn-primary">Encolar y validar petición</button>
-          </div>
-        </form>
-      </section>
-
-      <!-- TAB 4: COLA Y SEMÁFORO -->
-      <section class="panel" id="tab-queue">
-        <div class="section-head">
-          <div>
-            <h1>Cola de builds y semáforo en vivo</h1>
-            <p class="muted">
-              Actualización en tiempo real vía SSE. Concurrencia 1 a 1 para mantener la infraestructura en ~5 €/mes.
-            </p>
-          </div>
-          <button class="btn btn-secondary" id="btn-refresh-jobs">Recargar cola</button>
-        </div>
-        <div class="job-list" id="job-list">
-          <div class="empty-state">Todavía no hay trabajos en la cola. Prueba a sincronizar un mod del catálogo o pedir uno nuevo.</div>
-        </div>
-      </section>
-    </main>
-
-    <!-- MODAL DETALLES DE MOD -->
-    <div class="modal-backdrop hidden" id="mod-modal" role="dialog" aria-modal="true">
-      <div class="modal">
-        <div class="modal-head">
-          <h2 id="modal-title">Detalles del mod</h2>
-          <button class="btn-icon" id="modal-close" aria-label="Cerrar">✕</button>
-        </div>
-        <div class="modal-body" id="modal-body"></div>
-      </div>
-    </div>
-
+    <main id="page" tabindex="-1"></main>
+    <footer class="band foot">
+      <p data-t="footer"></p>
+      <a href="https://github.com/s-counago/patchforge" data-t="source"></a>
+    </footer>
+    <noscript><p class="band">Forgeware needs JavaScript to show its mods.</p></noscript>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

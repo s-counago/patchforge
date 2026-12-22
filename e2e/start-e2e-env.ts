@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { createPortalServer } from "../src/web/server.ts";
+import { createStudioServer } from "../src/studio/server.ts";
+import { installFakeAgent } from "../test/support/fake-agent.ts";
+import { memoryD1, serveWorker } from "../test/support/site.ts";
 
 function runGit(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -16,13 +18,10 @@ function runGit(cwd: string, args: string[]): string {
 
 /**
  * Creates a real local Git repository mirroring `anomalyco/hex` v3.6.0 -> v3.7.0
- * (including the adjacent `mod persistence;` edit that triggers Tier 1B 3-way merge)
- * plus a local mods/ directory and a local mock GitHub REST API server.
+ * plus a local mock GitHub REST API server.
  */
 function setupLocalGitFixtures(tempRoot: string): {
   upstreamRoot: string;
-  modsRoot: string;
-  v360Sha: string;
   v370Sha: string;
 } {
   const upstreamRoot = path.join(tempRoot, "upstreams");
@@ -58,49 +57,8 @@ function setupLocalGitFixtures(tempRoot: string): {
   runGit(hexRepoDir, ["add", "."]);
   runGit(hexRepoDir, ["commit", "-m", "Hex v3.6.0"]);
   runGit(hexRepoDir, ["tag", "v3.6.0"]);
-  const v360Sha = runGit(hexRepoDir, ["rev-parse", "HEAD"]).trim();
-
-  // Create real mod patch on v3.6.0
-  fs.writeFileSync(
-    path.join(hexRepoDir, "src", "history", "daily_markdown_log.rs"),
-    [
-      "pub fn append_log(text: &str) {",
-      "    let _ = text.trim();",
-      "}",
-      "",
-    ].join("\n"),
-    "utf8",
-  );
-  fs.writeFileSync(
-    path.join(hexRepoDir, "src", "history.rs"),
-    [
-      "pub mod captures;",
-      "#[cfg(target_os = \"macos\")]",
-      "pub(crate) mod paste_source;",
-      "pub mod playback;",
-      "pub mod daily_markdown_log;",
-      "pub mod recordings;",
-      "pub mod stats;",
-      "",
-      "pub struct HistoryStore;",
-      "impl HistoryStore {",
-      "    pub fn record(&mut self, text: &str) {",
-      "        daily_markdown_log::append_log(text);",
-      "        self.save(text);",
-      "    }",
-      "    fn save(&mut self, _text: &str) {}",
-      "}",
-      "",
-    ].join("\n"),
-    "utf8",
-  );
-  runGit(hexRepoDir, ["add", "-N", "src/history/daily_markdown_log.rs"]);
-  const v360Patch = runGit(hexRepoDir, ["diff", "--binary", "HEAD"]);
-  runGit(hexRepoDir, ["reset", "--hard", "HEAD"]);
-  runGit(hexRepoDir, ["clean", "-fd"]);
 
   // v3.7.0 upstream inserts `mod persistence;` right above `pub mod playback;`
-  // so plain `git apply` fails and Tier 1B (`git apply --3way`) must resolve it at 0 tokens!
   fs.writeFileSync(
     path.join(hexRepoDir, "src", "history.rs"),
     [
@@ -129,67 +87,7 @@ function setupLocalGitFixtures(tempRoot: string): {
   runGit(hexRepoDir, ["tag", "v3.7.0"]);
   const v370Sha = runGit(hexRepoDir, ["rev-parse", "HEAD"]).trim();
 
-  // Create isolated mods/ directory with the v3.6.0 mod ready to sync to v3.7.0
-  const modsRoot = path.join(tempRoot, "mods");
-  const modDir = path.join(modsRoot, "anomalyco-hex", "daily-markdown-log");
-  fs.mkdirSync(modDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(modDir, "mod.yaml"),
-    [
-      "schemaVersion: 1",
-      "id: hex-daily-markdown-log",
-      'name: "Hex+ Auto-Log Diario en Markdown"',
-      'description: "Guarda cada dictado en %USERPROFILE%\\\\HexLogs\\\\YYYY-MM-DD.md sin red ni dependencias."',
-      "upstream:",
-      "  repo: anomalyco/hex",
-      "  strategy: releases",
-      '  tagPattern: "^v\\\\d+\\\\.\\\\d+\\\\.\\\\d+$"',
-      "  ignorePrereleases: true",
-      "  fallbackBranch: dev",
-      "platforms:",
-      "  windows-x64:",
-      '    artifactPath: "target/release/hex.exe"',
-      '    outputNamePattern: "hex-daily-log-{version}-windows-x64.exe"',
-      "auditPolicy:",
-      "  allowNetworkCalls: false",
-      "  allowProcessSpawn: false",
-      "  allowUnsafeCode: false",
-      "  allowDependencyChanges: false",
-      "  allowBuildScriptChanges: false",
-      "  allowedPaths:",
-      '    - "src/history.rs"',
-      '    - "src/history/daily_markdown_log.rs"',
-      "budget:",
-      "  maxAttempts: 3",
-      "  maxEstimatedCostUsd: 0.5",
-      "",
-    ].join("\n"),
-    "utf8",
-  );
-  fs.writeFileSync(
-    path.join(modDir, "spec.md"),
-    "# Mod: Hex+ Auto-Log Diario en Markdown\n\nGuarda cada dictado en %USERPROFILE%\\HexLogs\\YYYY-MM-DD.md.\n",
-    "utf8",
-  );
-  fs.writeFileSync(path.join(modDir, "patch.diff"), v360Patch, "utf8");
-  fs.writeFileSync(
-    path.join(modDir, "state.json"),
-    JSON.stringify(
-      {
-        lastVerifiedTag: "v3.6.0",
-        lastVerifiedSha: v360Sha,
-        lastSyncAt: "2026-12-10T10:00:00.000Z",
-        lastSyncTier: "tier1-git-apply",
-        lastAuditPassed: true,
-        lastAuditSummary: "Inicializado sobre v3.6.0",
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  return { upstreamRoot, modsRoot, v360Sha, v370Sha };
+  return { upstreamRoot, v370Sha };
 }
 
 function startMockGitHubApi(v370Sha: string): Promise<{ server: http.Server; baseUrl: string }> {
@@ -299,7 +197,7 @@ function startMockGitHubApi(v370Sha: string): Promise<{ server: http.Server; bas
     if (pathname === "/repos/example/closed-app/contents/.github/workflows") return json(404, {});
 
     // Rolling release feed for hex-daily-markdown-log-latest on s-counago/patchforge
-    if (pathname === "/repos/s-counago/patchforge/releases/tags/hex-daily-markdown-log-latest") {
+    if (pathname === "/repos/s-counago/patchforge/releases") {
       const feed = {
         modId: "hex-daily-markdown-log",
         modName: "Hex+ Auto-Log Diario en Markdown",
@@ -316,16 +214,19 @@ function startMockGitHubApi(v370Sha: string): Promise<{ server: http.Server; bas
         workflowRunUrl: "https://github.com/s-counago/patchforge/actions/runs/999888777",
         builtAt: "2026-12-11T06:30:00Z",
       };
-      return json(200, {
-        tag_name: "hex-daily-markdown-log-latest",
-        name: "Hex+ Auto-Log Diario en Markdown (latest -> v3.7.0)",
-        body: `Release verificado.\n<!-- patchforge-feed: ${JSON.stringify(feed)} -->`,
-        draft: false,
-        prerelease: true,
-        published_at: "2026-12-11T06:30:00Z",
-        html_url: "https://github.com/s-counago/patchforge/releases/tag/hex-daily-markdown-log-v3.7.0",
-        assets: [],
-      });
+      return json(200, [
+        {
+          tag_name: "hex-daily-markdown-log-v3.7.0",
+          body: `<!-- patchforge-feed: ${JSON.stringify(feed)} -->`,
+          draft: false,
+          published_at: "2026-12-11T06:30:00Z",
+          html_url: "https://github.com/s-counago/patchforge/releases/tag/hex-daily-markdown-log-v3.7.0",
+          assets: [],
+        },
+      ]);
+    }
+    if (pathname === "/repos/anomalyco/hex/issues/42") {
+      return json(200, { title: "Mute Discord while dictating", body: "Discord keeps talking over my dictation." });
     }
 
     return json(404, { message: `Mock GitHub route not found: ${pathname}` });
@@ -339,31 +240,42 @@ function startMockGitHubApi(v370Sha: string): Promise<{ server: http.Server; bas
   });
 }
 
-async function main(): Promise<void> {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "patchforge-e2e-"));
-  const { upstreamRoot, modsRoot, v370Sha } = setupLocalGitFixtures(tempRoot);
-  const mockGh = await startMockGitHubApi(v370Sha);
+/** Runs Studio from source, or the packaged app when E2E_STUDIO_EXE points to it. */
+function startStudioUnderTest(home: string, siteUrl: string): () => Promise<void> {
+  const exe = process.env.E2E_STUDIO_EXE;
+  if (exe) {
+    fs.mkdirSync(home);
+    const child = spawn(path.resolve(exe), ["--no-open"], {
+      stdio: ["ignore", "inherit", "inherit"],
+      env: { ...process.env, USERPROFILE: home, FORGEWARE_SERVER_URL: siteUrl },
+    });
+    process.on("exit", () => child.kill());
+    return () => new Promise((resolve) => (child.once("exit", () => resolve()), child.kill()));
+  }
+  const studio = createStudioServer({ homeDir: home, siteUrl });
+  studio.server.listen(3737, "127.0.0.1");
+  return () => studio.close();
+}
 
+async function main(): Promise<void> {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "forgeware-e2e-"));
+  const { upstreamRoot, v370Sha } = setupLocalGitFixtures(tempRoot);
+  const mockGh = await startMockGitHubApi(v370Sha);
   process.env.PATCHFORGE_GITHUB_API_BASE = mockGh.baseUrl;
   process.env.PATCHFORGE_LOCAL_UPSTREAM_ROOT = upstreamRoot;
+  installFakeAgent(path.join(tempRoot, "bin"));
 
-  const dbPath = path.join(tempRoot, "e2e.sqlite");
-  const portal = createPortalServer({ dbPath, modsRoot });
-
-  const port = Number(process.env.E2E_PORT ?? 3799);
-  portal.server.listen(port, "127.0.0.1", () => {
-    console.log(`[E2E] Portal real listo en http://127.0.0.1:${port}`);
-    console.log(`[E2E] Mock GitHub API en ${mockGh.baseUrl}`);
-    console.log(`[E2E] Git upstream fixture en ${upstreamRoot}`);
-  });
+  // The real Worker and the real Studio, talking to each other as they do in production
+  const site = await serveWorker({ DB: memoryD1(), PATCHFORGE_GITHUB_API_BASE: mockGh.baseUrl, FORGEWARE_NPM_PUBLISHED: "1" }, 3798);
+  const closeStudio = startStudioUnderTest(path.join(tempRoot, "home"), site.url);
 
   const cleanup = async () => {
-    await portal.close();
-    await new Promise<void>((resolve) => mockGh.server.close(() => resolve()));
+    await closeStudio();
+    site.server.close();
+    mockGh.server.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
     process.exit(0);
   };
-
   process.on("SIGINT", () => void cleanup());
   process.on("SIGTERM", () => void cleanup());
 }

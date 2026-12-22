@@ -25,6 +25,8 @@ interface ParsedFileDiff {
   status: "added" | "modified" | "deleted";
   addedCodeLines: string[];
   removedLineCount: number;
+  /** Content a reviewer cannot read as text: binary data or a symbolic link. */
+  opaque: boolean;
 }
 
 const DEPENDENCY_FILES = new Set([
@@ -69,9 +71,26 @@ export function parseUnifiedDiff(diffText: string): ParsedFileDiff[] {
   const lines = diffText.split(/\r?\n/);
 
   let current: ParsedFileDiff | null = null;
-  let inHunk = false;
+  // Lines left in the hunk, from its header. Added code can itself start with "++", so the
+  // "+++" prefix alone does not mean a file header.
+  let oldLeft = 0;
+  let newLeft = 0;
 
   for (const line of lines) {
+    if (current && (oldLeft > 0 || newLeft > 0)) {
+      if (line.startsWith("+")) {
+        current.addedCodeLines.push(line.slice(1));
+        newLeft--;
+      } else if (line.startsWith("-")) {
+        current.removedLineCount += 1;
+        oldLeft--;
+      } else if (!line.startsWith("\\")) {
+        oldLeft--;
+        newLeft--;
+      }
+      continue;
+    }
+
     if (line.startsWith("diff --git ")) {
       if (current) {
         files.push(current);
@@ -83,8 +102,8 @@ export function parseUnifiedDiff(diffText: string): ParsedFileDiff[] {
         status: "modified",
         addedCodeLines: [],
         removedLineCount: 0,
+        opaque: false,
       };
-      inHunk = false;
       continue;
     }
 
@@ -92,22 +111,21 @@ export function parseUnifiedDiff(diffText: string): ParsedFileDiff[] {
 
     if (line.startsWith("new file mode ")) {
       current.status = "added";
+      if (line.includes("120000")) current.opaque = true;
       continue;
     }
     if (line.startsWith("deleted file mode ")) {
       current.status = "deleted";
       continue;
     }
-    if (line.startsWith("@@ ")) {
-      inHunk = true;
+    if (line.startsWith("GIT binary patch") || line.startsWith("Binary files ")) {
+      current.opaque = true;
       continue;
     }
-    if (!inHunk) continue;
-
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      current.addedCodeLines.push(line.slice(1));
-    } else if (line.startsWith("-") && !line.startsWith("---")) {
-      current.removedLineCount += 1;
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      oldLeft = Number(hunk[1] ?? 1);
+      newLeft = Number(hunk[2] ?? 1);
     }
   }
 
@@ -117,14 +135,9 @@ export function parseUnifiedDiff(diffText: string): ParsedFileDiff[] {
   return files;
 }
 
+/** Only whole-line comments. After a block comment, code can continue on the same line. */
 function isCommentLine(line: string): boolean {
-  const trimmed = line.trim();
-  return (
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("/*") ||
-    trimmed.startsWith("*") ||
-    trimmed.startsWith("#")
-  );
+  return /^\s*(\/\/|#\s)/.test(line);
 }
 
 export function auditDiff(diffText: string, policy: AuditPolicy): AuditReport {
@@ -186,6 +199,15 @@ export function auditDiff(diffText: string, policy: AuditPolicy): AuditReport {
         rule: "build-or-ci-change",
         file: file.path,
         detail: `Modificación de scripts de build/CI (${file.path}) bloqueada por política.`,
+      });
+    }
+
+    if (file.opaque) {
+      findings.push({
+        severity: "violation",
+        rule: "unreadable-content",
+        file: file.path,
+        detail: "El parche añade contenido binario o un enlace simbólico, que no se puede revisar como texto.",
       });
     }
 

@@ -1,7 +1,7 @@
 {
   "name": "forgeware",
   "version": "0.1.0",
-  "description": "Forgeware: keep community mods on open-source repos automatically rebased, audited, compiled, and distributed.",
+  "description": "Add the feature your favourite open-source app is missing, and keep it working after every update.",
   "type": "module",
   "private": false,
   "bin": {
@@ -9,6 +9,12 @@
   },
   "files": [
     "dist",
+    "studio",
+    "web/base.css",
+    "web/diff.js",
+    "web/icon.svg",
+    "web/fonts/archivo.woff2",
+    "web/fonts/OFL.txt",
     "README.md",
     "LICENSE"
   ],
@@ -20,12 +26,15 @@
     "test:e2e:headed": "playwright test --headed",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",
     "cli": "node --experimental-strip-types src/cli.ts",
-    "portal": "node --experimental-strip-types src/web/start.ts",
     "cf:build": "node --experimental-strip-types scripts/build-catalog-bundle.ts",
-    "cf:deploy": "npm run cf:build && npx wrangler deploy"
+    "cf:deploy": "npm run cf:build && npx wrangler deploy",
+    "prepack": "npm run build",
+    "studio": "node --experimental-strip-types src/cli.ts studio --dir .",
+    "studio:exe": "node --experimental-strip-types scripts/build-studio-exe.ts",
+    "submissions:import": "node --experimental-strip-types scripts/import-submission.ts"
   },
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=22.13.0"
   },
   "dependencies": {
     "yaml": "^2.7.0"
@@ -33,6 +42,14 @@
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6",
     "typescript": "^5.7.2"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/s-counago/patchforge.git"
+  },
+  "homepage": "https://forgeware.sejio.computer",
+  "license": "MIT"
 }

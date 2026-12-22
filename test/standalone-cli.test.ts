@@ -547,13 +547,16 @@ test("4) npm pack --dry-run --json produces publishable 'forgeware' package with
   const packedPaths = new Set(pkg.files.map((f) => f.path));
   assert.ok(packedPaths.has("dist/cli.js"), "Expected dist/cli.js in packed tarball");
   assert.ok(packedPaths.has("dist/submit.js"), "Expected dist/submit.js in packed tarball");
+  for (const file of ["dist/studio/start.js", "studio/index.html", "studio/studio.js", "web/base.css", "web/diff.js", "web/icon.svg", "web/fonts/archivo.woff2"]) {
+    assert.ok(packedPaths.has(file), `Studio needs ${file} in the package`);
+  }
   assert.ok(packedPaths.has("package.json"), "Expected package.json in packed tarball");
   assert.ok(
     !packedPaths.has("src/cli.ts") && !packedPaths.has("dist/cloudflare/worker.js"),
     "Expected tarball to exclude raw src/ and cloudflare bundle bloat",
   );
   assert.ok(
-    pkg.unpackedSize < 250 * 1024,
-    `Expected compact unpackedSize (<250 KB), got ${pkg.unpackedSize} bytes`,
+    pkg.unpackedSize < 450 * 1024,
+    `Expected compact unpackedSize (<450 KB), got ${pkg.unpackedSize} bytes`,
   );
 });

@@ -17,7 +17,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
   use: {
-    baseURL: "http://127.0.0.1:3799",
+    baseURL: "http://127.0.0.1:3798",
     headless: true,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
@@ -25,7 +25,7 @@ export default defineConfig({
   },
   webServer: {
     command: "node --experimental-strip-types e2e/start-e2e-env.ts",
-    url: "http://127.0.0.1:3799/api/health",
+    url: "http://127.0.0.1:3737/api/health",
     reuseExistingServer: false,
     timeout: 20_000,
   },

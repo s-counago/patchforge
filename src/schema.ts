@@ -32,6 +32,8 @@ export interface ModConfig {
   id: string;
   name: string;
   description: string;
+  /** Translations shown on the site. The main name and description are in English. */
+  i18n?: { es?: { name: string; description: string } };
   upstream: {
     repo: string; // e.g. "anomalyco/hex"
     strategy: UpdateStrategy;
@@ -115,11 +117,18 @@ export function validateModConfig(raw: unknown): ModConfig {
     throw new Error("budget.maxEstimatedCostUsd must be between 0 and 20");
   }
 
+  const rawEs = (obj.i18n as { es?: { name?: unknown; description?: unknown } } | undefined)?.es;
+  const es =
+    typeof rawEs?.name === "string" && typeof rawEs.description === "string"
+      ? { name: rawEs.name.trim(), description: rawEs.description.trim() }
+      : undefined;
+
   return {
     schemaVersion: 1,
     id: obj.id,
     name: obj.name,
-    description: obj.description,
+    description: obj.description.trim(),
+    ...(es ? { i18n: { es } } : {}),
     upstream: {
       repo: upstream.repo,
       strategy,

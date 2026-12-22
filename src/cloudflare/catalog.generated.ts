@@ -9,8 +9,14 @@ export const CATALOG_BUNDLE: CatalogModDetail[] = [
     "config": {
       "schemaVersion": 1,
       "id": "hex-daily-markdown-log",
-      "name": "Hex+ Auto-Log Diario en Markdown",
-      "description": "Guarda automáticamente cada dictado completado en un archivo diario Markdown en %USERPROFILE%\\HexLogs\\YYYY-MM-DD.md (o ~/HexLogs/YYYY-MM-DD.md en Linux/macOS), con hora, aplicación activa y texto transcrito, sin dependencias externas ni llamadas de red.\n",
+      "name": "Daily Markdown log for Hex",
+      "description": "Everything you dictate in Hex is also saved to one Markdown file per day, with the time and the app you were using. The files stay on your computer.",
+      "i18n": {
+        "es": {
+          "name": "Diario en Markdown para Hex",
+          "description": "Todo lo que dictas en Hex se guarda también en un archivo Markdown por día, con la hora y la app que estabas usando. Los archivos se quedan en tu ordenador."
+        }
+      },
       "upstream": {
         "repo": "anomalyco/hex",
         "strategy": "releases",
@@ -44,9 +50,9 @@ export const CATALOG_BUNDLE: CatalogModDetail[] = [
       }
     },
     "state": {
-      "lastVerifiedTag": "v3.8.1",
-      "lastVerifiedSha": "48df8ee66f84a9aff86f8dfecb386b3daf4fd06c",
-      "lastSyncAt": "2026-12-11T22:06:45.553Z",
+      "lastVerifiedTag": "v3.9.1",
+      "lastVerifiedSha": "26e54a836bad1398b825bccd436b67eb573004b5",
+      "lastSyncAt": "2026-12-19T12:30:47.141Z",
       "lastSyncTier": "tier1-git-apply",
       "lastAuditPassed": true,
       "lastAuditSummary": "Auditado OK (low): 1 archivo(s) nuevo(s), 1 modificado(s), +188/-0 líneas (sin llamadas de red, sin dependencias nuevas)."

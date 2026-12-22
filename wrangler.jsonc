@@ -27,7 +27,7 @@
   ],
   "vars": {
     // Set to "1" after publishing the npm package; until then the site hides the npx command
-    "FORGEWARE_NPM_PUBLISHED": "0",
+    "FORGEWARE_NPM_PUBLISHED": "1",
     "PATCHFORGE_FORGE_REPO": "s-counago/patchforge",
     "PATCHFORGE_PUBLIC_MODE": "1"
   }

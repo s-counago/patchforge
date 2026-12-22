@@ -20,7 +20,7 @@ Estado actual del proyecto y plan ordenado hacia la **Vertical Slice E2E** y pub
   - Catálogo Normi conectado a los Releases publicados (`latest.json` cacheado en SQLite) con botón directo **Descargar `.exe`**, hash **SHA-256** copiable y enlace al log público de compilación.
   - Pestaña *"Pedir / Crear Mod"* conectada al comando real `npm run cli -- create`.
   - Licencia `MIT` añadida en `LICENSE`.
-- **Web nueva y Forgeware Studio (rama `feat/safe-handoff-and-portal`, sin desplegar):**
+- **Web nueva y Forgeware Studio (publicado el 2026-12-22):**
   - Web pública rehecha, en inglés por defecto y con español. Ya no muestra comandos para pegar en la terminal.
   - Studio: app local que usa el Claude Code, Codex o Antigravity de cada persona. Ver `docs/LOCAL_AGENTS.md`.
   - Peticiones, votos (uno por visitante) y envíos con límites, guardados en D1.
@@ -29,10 +29,7 @@ Estado actual del proyecto y plan ordenado hacia la **Vertical Slice E2E** y pub
 
 ## Siguientes pasos
 
-1. **Publicar lo que hay en la rama**
-   - Fusionar, desplegar el Worker (`npm run cf:deploy`) y lanzar el workflow *Publish Forgeware Studio*.
-   - Publicar `forgeware` en npm y poner `FORGEWARE_NPM_PUBLISHED` a `"1"` en `wrangler.jsonc`.
-   - Crear el secreto `GITHUB_ISSUES_TOKEN` (solo permiso de Issues) para recibir un aviso por cada mod enviado.
+1. **Avisos de mods enviados:** crear el secreto `GITHUB_ISSUES_TOKEN` (solo permiso de Issues) para recibir un issue por cada envío.
 2. **Comprobar el mod de Hex con un dictado real** en Windows: archivo en `%USERPROFILE%\HexLogs` y actualizador oficial desactivado.
 3. **Mod de perfiles para T3 Code** (`pingdotgg/t3code`, MIT)
    - Cada perfil tiene sus propios proyectos y datos, en su propia ventana.

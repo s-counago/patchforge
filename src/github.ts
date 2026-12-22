@@ -64,6 +64,8 @@ export interface CompatibilityReport {
 export interface GitHubRequestOptions {
   apiBase?: string;
   githubToken?: string;
+  /** Full Authorization header, used instead of a token. */
+  authorization?: string;
   forgeRepo?: string;
 }
 
@@ -87,8 +89,8 @@ function ghHeaders(opts?: GitHubRequestOptions): Record<string, string> {
     "User-Agent": "forgeware-engine/0.1",
   };
   const token = opts?.githubToken || readNodeEnv("GITHUB_TOKEN") || readNodeEnv("GH_TOKEN");
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
+  if (opts?.authorization || token) {
+    headers.Authorization = opts?.authorization || `Bearer ${token}`;
   }
   return headers;
 }

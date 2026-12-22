@@ -40,7 +40,7 @@ Source: <https://antigravity.google/terms>
 - People may sign in to the unmodified Claude Code app with their own plan, and use through `claude -p` counts towards that plan.
 - The same page says that running Claude Code inside your own product or service requires accepting the Commercial Terms. Studio starts the user's own copy, but it could be read as falling under that rule.
 
-Ask Anthropic before promoting Claude support heavily. If the answer is no, set `featured: false` for `claude` in `src/agent.ts` and Studio stops offering it.
+We offer it because each person runs their own copy, on their own computer, with their own plan. If Anthropic objects, set `featured: false` for `claude` in `src/agent.ts` and Studio stops offering it.
 Source: <https://code.claude.com/docs/en/legal-and-compliance>
 
 ## Wording rules

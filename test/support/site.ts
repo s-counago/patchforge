@@ -8,7 +8,8 @@ import worker, { type CloudflareEnv, type D1DatabaseLike, type D1PreparedStateme
 /** D1 on top of an in-memory SQLite database, so the real SQL runs in tests. */
 export function memoryD1(): D1DatabaseLike & { raw: DatabaseSync } {
   const raw = new DatabaseSync(":memory:");
-  const statement = (sql: string, values: SQLInputValue[] = []): D1PreparedStatement => ({
+  const statement = (sql: string, values: SQLInputValue[] = []): D1PreparedStatement & { runNow(): void } => ({
+    runNow: () => void raw.prepare(sql).run(...values),
     bind: (...next) => statement(sql, next as SQLInputValue[]),
     run: async () => raw.prepare(sql).run(...values),
     all: async <T>() => ({ results: raw.prepare(sql).all(...values) as T[] }),
@@ -18,7 +19,15 @@ export function memoryD1(): D1DatabaseLike & { raw: DatabaseSync } {
     raw,
     prepare: (sql) => statement(sql),
     batch: async (statements) => {
-      for (const s of statements) await s.run();
+      // All or nothing, like D1
+      raw.exec("BEGIN");
+      try {
+        for (const s of statements) (s as D1PreparedStatement & { runNow(): void }).runNow();
+        raw.exec("COMMIT");
+      } catch (err) {
+        raw.exec("ROLLBACK");
+        throw err;
+      }
     },
   };
 }
@@ -56,7 +65,7 @@ export async function serveWorker(env: CloudflareEnv, port = 0): Promise<{ url: 
       }),
       { ASSETS: webAssets, ...env },
     );
-    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.writeHead(response.status, { ...Object.fromEntries(response.headers), "set-cookie": response.headers.getSetCookie() });
     res.end(Buffer.from(await response.arrayBuffer()));
   });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));

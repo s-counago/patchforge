@@ -28,7 +28,7 @@ npm run studio
 ## How it works
 
 1. `mods/<app>/<mod>/` holds the change (`patch.diff`), what it should do (`spec.md`) and how to build it (`mod.yaml`).
-2. On each new version, Forgeware tries to apply the change as it is. If the code around it moved, Git merges it. Only if both fail does an AI rewrite it, and a person reviews that.
+2. On each new version, Forgeware tries to apply the change as it is. If the code around it moved, Git merges it. Only if both fail does an AI rewrite it, and a person reviews that before anyone can download it.
 3. An automatic check blocks new network access, processes, dependencies and binary files unless the mod declares them.
 4. GitHub Actions runs the mod's tests and builds the app.
 

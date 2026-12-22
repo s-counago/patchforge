@@ -34,6 +34,7 @@ jobs:
           path: |
             dist-exe/forgeware-studio-windows-x64.exe
             dist-exe/forgeware-studio-windows-x64.exe.sha256
+            dist-exe/LICENSES.txt
 
   publish:
     needs: build
@@ -58,4 +59,4 @@ jobs:
           else
             gh release create studio-latest --target "$GITHUB_SHA" --latest=false --title "Forgeware Studio" --notes "$NOTES"
           fi
-          gh release upload studio-latest forgeware-studio-windows-x64.exe forgeware-studio-windows-x64.exe.sha256 --clobber
+          gh release upload studio-latest forgeware-studio-windows-x64.exe forgeware-studio-windows-x64.exe.sha256 LICENSES.txt --clobber

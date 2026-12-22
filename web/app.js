@@ -18,22 +18,8 @@ async function api(path, body) {
   return data;
 }
 
-function myVotes() {
-  try {
-    return new Set(JSON.parse(localStorage.getItem("votes") ?? "[]"));
-  } catch {
-    return new Set();
-  }
-}
-
-function rememberVote(id) {
-  try {
-    localStorage.setItem("votes", JSON.stringify([...myVotes().add(id)].slice(-500)));
-  } catch {
-    // The server still counts one vote per visitor
-  }
-}
-
+let user = null;
+const signInUrl = () => `/api/auth/login?next=${encodeURIComponent(location.pathname + location.hash)}`;
 /** The app as a slab with a gap, and the same piece fitted into every version. */
 function picture(versions) {
   const slab = (x, y, version, front) => `
@@ -72,7 +58,7 @@ const EXAMPLE = `# Hex Dictation Log - 2026-12-22
 - **[16:47:51 UTC]** *(Chrome / Dictation)*: Book the train back on Sunday.`;
 
 function requestRow(request) {
-  const voted = myVotes().has(request.id);
+  const { voted } = request;
   return `
     <li class="request">
       <div>
@@ -197,7 +183,8 @@ async function requestsPage() {
     </section>
     <section class="band split panel" id="ask">
       <div class="stack"><h2>${t.formTitle}</h2><p>${t.formText}</p></div>
-      <form id="request-form" class="form" novalidate>
+      ${user ? "" : `<div class="stack"><p>${t.signInToAsk}</p><a class="button main" href="/api/auth/login?next=%2Frequests%23ask">${t.signIn}</a></div>`}
+      <form id="request-form" ${user ? "" : "hidden"} class="form" novalidate>
         <div>
           <label for="issue">${t.issueLabel} <span class="soft">${t.issueHint}</span></label>
           <div class="joined"><input type="text" id="issue" inputmode="url" placeholder="https://github.com/owner/app/issues/123" />
@@ -247,7 +234,6 @@ async function requestsPage() {
         body: field("body").value,
         platforms: [...document.querySelectorAll("[name=platform]:checked")].map((el) => el.value),
       });
-      rememberVote(request.id);
       go(`/requests/${request.id}`);
     } catch (err) {
       showError(err);
@@ -259,14 +245,14 @@ async function requestsPage() {
 
 async function requestPage(id) {
   const [{ request }, studio] = await Promise.all([api(`/api/requests/${id}`), api("/api/studio")]);
-  const voted = myVotes().has(id);
+  const { voted } = request;
   document.title = `${request.title} · Forgeware`;
   page.innerHTML = `
     <section class="band stack">
       <p><a href="https://github.com/${esc(request.repo)}">${esc(t.forApp(request.repo))}</a></p>
       <h1>${esc(request.title)}</h1>
       <p class="written">${esc(request.body)}</p>
-      <p class="soft">${request.platforms.map((p) => PLATFORMS[p]).join(", ")} · ${esc(day(request.createdAt))}</p>
+      <p class="soft">${request.platforms.map((p) => PLATFORMS[p]).join(", ")} · ${esc(day(request.createdAt))}${request.author ? ` · <a href="https://github.com/${esc(request.author)}" rel="nofollow">${esc(request.author)}</a>` : ""}</p>
       ${request.sourceUrl ? `<a href="${esc(request.sourceUrl)}" rel="nofollow">${t.originalIssue}</a>` : ""}
       <button class="button main vote" type="button" data-vote="${id}" ${voted ? "disabled" : ""}><span>${voted ? t.voted : t.vote}</span><b>${request.votes}</b></button>
     </section>
@@ -282,6 +268,46 @@ async function requestPage(id) {
         }
       </div>
     </section>`;
+}
+
+async function submitPage(id) {
+  const { draft } = await api(`/api/drafts/${id}`);
+  const sent = draft.submissionId;
+  document.title = `${draft.name} · Forgeware`;
+  page.innerHTML = `
+    <section class="band stack">
+      <p><a href="https://github.com/${esc(draft.repo)}">${esc(t.forApp(draft.repo))}</a></p>
+      <h1>${esc(draft.name)}</h1>
+      ${
+        sent
+          ? `<h2>${t.sentTitle}</h2><p>${t.sentText}</p>
+             ${draft.issueUrl ? `<a href="${esc(draft.issueUrl)}">${t.sentLink}</a>` : `<p class="soft">${t.reference}: <code>${esc(sent)}</code></p>`}`
+          : `<p>${user ? esc(t.confirmText(user.login)) : t.signInToSend}</p>
+             ${
+               user
+                 ? `<button class="button main" type="button" id="confirm">${esc(t.confirm(user.login))}</button>`
+                 : `<a class="button main" href="${esc(signInUrl())}">${t.signIn}</a>`
+             }
+             <p class="message bad" id="confirm-error" role="alert" hidden></p>`
+      }
+    </section>
+    <section class="band stack"><h2>${t.codeHeading}</h2><div id="diff"></div>
+      <details><summary>${t.specTitle}</summary><pre class="spec"></pre></details></section>`;
+  document.getElementById("diff").append(diffElement(draft.patchDiff));
+  page.querySelector(".spec").textContent = draft.specMarkdown;
+  document.getElementById("confirm")?.addEventListener("click", async (event) => {
+    event.target.disabled = true;
+    try {
+      await api(`/api/drafts/${id}/confirm`, {});
+      await submitPage(id);
+      page.focus();
+    } catch (err) {
+      const box = document.getElementById("confirm-error");
+      box.textContent = err.message;
+      box.hidden = false;
+      event.target.disabled = false;
+    }
+  });
 }
 
 async function studioPage() {
@@ -319,6 +345,7 @@ async function render() {
   const current = ++visit;
   const { pathname, hash } = location;
   const mod = /^\/mods\/([a-z0-9-]+)$/.exec(pathname);
+  const submit = /^\/submit\/([a-f0-9]{32})$/.exec(pathname);
   const request = /^\/requests\/([a-z0-9]{12})$/.exec(pathname);
   document.title = "Forgeware";
   page.innerHTML = `<p class="band soft">${t.loading}</p>`;
@@ -327,11 +354,12 @@ async function render() {
     else if (mod) await modPage(mod[1]);
     else if (pathname === "/requests") await requestsPage();
     else if (request) await requestPage(request[1]);
+    else if (submit) await submitPage(submit[1]);
     else if (pathname === "/studio") await studioPage();
     else notFound();
   } catch (err) {
     if (current !== visit) return;
-    if (err.status === 404) return notFound();
+    if (err.status === 404 && !submit) return notFound();
     page.innerHTML = `<section class="band stack"><p class="message bad">${esc(err.message)}</p><button class="button" type="button" id="retry">${t.retry}</button></section>`;
     document.getElementById("retry").addEventListener("click", render);
     return;
@@ -349,7 +377,7 @@ function go(path) {
 
 document.addEventListener("click", async (event) => {
   const link = event.target.closest("a[href]");
-  if (link && link.origin === location.origin && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) {
+  if (link && link.origin === location.origin && !link.pathname.startsWith("/api/") && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) {
     const samePage = link.pathname === location.pathname;
     if (samePage && link.hash) return;
     event.preventDefault();
@@ -358,10 +386,10 @@ document.addEventListener("click", async (event) => {
   }
   const vote = event.target.closest("[data-vote]");
   if (vote) {
+    if (!user) return location.assign(signInUrl());
     vote.disabled = true;
     try {
       const { request } = await api(`/api/requests/${vote.dataset.vote}/vote`, {});
-      rememberVote(request.id);
       vote.querySelector("span").textContent = t.voted;
       vote.querySelector("b").textContent = request.votes;
     } catch (err) {
@@ -385,4 +413,24 @@ const languageButton = document.getElementById("language");
 languageButton.textContent = t.switchTo;
 languageButton.lang = language === "es" ? "en" : "es";
 languageButton.addEventListener("click", switchLanguage);
-void render();
+
+function showAccount() {
+  const box = document.getElementById("account");
+  box.innerHTML = user
+    ? `<span class="who">${esc(user.login)}</span><button class="text-button" type="button" id="sign-out">${t.signOut}</button>`
+    : `<a href="/api/auth/login" id="sign-in">${t.signInShort}</a>`;
+  document.getElementById("sign-out")?.addEventListener("click", async () => {
+    await api("/api/auth/logout", {});
+    location.reload();
+  });
+  // Resolved on click, because the page may have changed since
+  document.getElementById("sign-in")?.addEventListener("click", (event) => (event.currentTarget.href = signInUrl()));
+}
+
+user = await api("/api/me").then((data) => data.user, () => null);
+showAccount();
+await render();
+if (new URLSearchParams(location.search).get("signin") === "failed") {
+  history.replaceState(null, "", "/");
+  page.insertAdjacentHTML("afterbegin", `<p class="message bad band-note" role="alert">${t.signInFailed}</p>`);
+}

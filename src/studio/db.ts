@@ -27,6 +27,8 @@ export interface StudioJob {
   error: string | null;
   submissionUrl: string | null;
   submissionId: string | null;
+  /** Page on the site where the author signs in to finish sending. */
+  confirmUrl?: string | null;
   createdAt: string;
   updatedAt: string;
 }

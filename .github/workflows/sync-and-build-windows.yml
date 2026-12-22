@@ -233,6 +233,10 @@ jobs:
           }
           Copy-Item $srcFile "dist/$outName"
 
+          # Las licencias libres obligan a distribuir su texto junto al binario
+          $license = Get-ChildItem patched-hex -File | Where-Object Name -Match '^(LICEN[SC]E|COPYING)' | Select-Object -First 1
+          if (-not $license) { throw "El upstream no incluye archivo de licencia" }
+          Copy-Item $license.FullName "dist/LICENSE-upstream.txt"
           $sizeBytes = (Get-Item "dist/$outName").Length
           $hash = (Get-FileHash "dist/$outName" -Algorithm SHA256).Hash.ToLower()
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -295,7 +299,9 @@ jobs:
           grep -q "^${EXPECTED} " SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
+      # Un parche reescrito por IA no llega a nadie hasta que una persona fusiona su PR
       - name: Publicar Release inmutable y actualizar feed <modId>-latest
+        if: ${{ !startsWith(needs.check-and-sync.outputs.tier_used, 'tier2') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MOD_ID: ${{ needs.check-and-sync.outputs.mod_id }}
@@ -384,6 +390,6 @@ jobs:
               --base main \
               --head "$BRANCH" \
               --title "Revisión requerida: ${MOD_ID} rebasado por IA a ${TARGET_TAG}" \
-              --body "Tier 2 (\`${TIER_USED}\`) generó un nuevo parche para \`${TARGET_TAG}\` y compiló en verde. Revisa el diff antes de hacer merge." \
+              --body "Tier 2 (\`${TIER_USED}\`) generó un nuevo parche para \`${TARGET_TAG}\` y compiló en verde. No se ha publicado ninguna descarga. Revisa el diff, haz merge y lanza este workflow a mano para publicarla." \
               || echo "Rama ${BRANCH} subida. Abre el PR manualmente en ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...${BRANCH}"
           fi

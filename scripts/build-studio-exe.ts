@@ -70,6 +70,22 @@ await inject(exePath, "NODE_SEA_BLOB", fs.readFileSync(blob), {
   sentinelFuse: "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2",
 });
 
+// Node.js for Windows is installed without its licence file
+const nodeLicense = await fetch(`https://raw.githubusercontent.com/nodejs/node/${process.version}/LICENSE`);
+if (!nodeLicense.ok) throw new Error(`Could not download the Node.js licence: ${nodeLicense.status}`);
+const licenses = [
+  ["yaml", path.join(root, "node_modules", "yaml", "LICENSE")],
+  ["Archivo font", path.join(root, "web", "fonts", "OFL.txt")],
+  ["Forgeware", path.join(root, "LICENSE")],
+] as const;
+fs.writeFileSync(
+  path.join(outDir, "LICENSES.txt"),
+  [
+    `===== Node.js =====\n\n${await nodeLicense.text()}`,
+    ...licenses.map(([name, file]) => `===== ${name} =====\n\n${fs.readFileSync(file, "utf8")}`),
+  ].join("\n\n"),
+);
+
 const exe = fs.readFileSync(exePath);
 const sha256 = crypto.createHash("sha256").update(exe).digest("hex");
 fs.writeFileSync(`${exePath}.sha256`, `${sha256}  ${path.basename(exePath)}\n`);

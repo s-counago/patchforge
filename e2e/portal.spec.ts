@@ -11,6 +11,11 @@ function collectErrors(page: Page): string[] {
   return errors;
 }
 
+async function submissions(page: Page): Promise<Array<{ modId: string; author: string }>> {
+  const res = await page.request.get("http://127.0.0.1:3798/api/submissions");
+  return ((await res.json()) as { submissions: Array<{ modId: string; author: string }> }).submissions;
+}
+
 test("a visitor finds a mod, checks it and gets the download", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/");
@@ -40,6 +45,9 @@ test("the site switches to Spanish and remembers it", async ({ page }) => {
 test("an issue becomes a request, and Studio builds, shows and sends it", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/requests");
+  await expect(page.getByLabel("Name of the feature")).toBeHidden();
+  await page.getByRole("link", { name: "Sign in with GitHub" }).click();
+  await expect(page.locator("#account")).toContainText("octocat");
   await page.getByLabel("Is there already a GitHub issue for it?").fill("https://github.com/anomalyco/hex/issues/42");
   await page.getByRole("button", { name: "Fill in" }).click();
   await expect(page.getByLabel("Name of the feature")).toHaveValue("Mute Discord while dictating");
@@ -58,19 +66,24 @@ test("an issue becomes a request, and Studio builds, shows and sends it", async 
   await expect(page.getByRole("heading", { name: "Read the change before you send it" })).toBeVisible();
   await expect(page.locator(".diff .add")).toHaveText("+added by the mod");
   await page.getByRole("button", { name: "Send for review" }).click();
+  // Sending finishes on the site, where the person is signed in
+  await expect(page).toHaveURL(/127\.0\.0\.1:3798\/submit\/[a-f0-9]{32}$/);
+  await expect(page.locator(".diff .add")).toHaveText("+added by the mod");
+  expect((await submissions(page)).length).toBe(0);
+  await page.getByRole("button", { name: "Send as octocat" }).click();
   await expect(page.getByRole("heading", { name: "Sent for review" })).toBeVisible();
-  const { submissions } = (await (await page.request.get("http://127.0.0.1:3798/api/submissions")).json()) as {
-    submissions: Array<{ modId: string }>;
-  };
-  expect(submissions.map((s) => s.modId)).toEqual(["hex-mute-discord-while-dictating"]);
+  expect(await submissions(page)).toMatchObject([{ modId: "hex-mute-discord-while-dictating", author: "octocat" }]);
 
-  await page.reload();
+  // Studio notices that it was sent
+  await page.goto(STUDIO);
+  await page.getByRole("link", { name: /Mute Discord while dictating Ready to review/ }).click();
   await expect(page.getByRole("heading", { name: "Sent for review" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
 test("an app without an open-source licence is refused with the reason", async ({ page }) => {
   await page.goto("/requests");
+  await page.getByRole("link", { name: "Sign in with GitHub" }).click();
   await page.getByLabel("App repository on GitHub").fill("example/closed-app");
   await page.getByLabel("Name of the feature").fill("Dark mode");
   await page.getByLabel("What should it do?").fill("Add a dark theme to every screen.");

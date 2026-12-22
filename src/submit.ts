@@ -43,6 +43,8 @@ export interface SubmitModResult {
   modId: string;
   relativeModPath: string;
   submissionId: string | null;
+  /** The site page where the author signs in and confirms. Nothing is sent until then. */
+  confirmUrl?: string | null;
   prUrl: string | null;
   issueUrl: string | null;
   serverUrl: string | null;
@@ -198,6 +200,10 @@ async function submitViaHttp(opts: {
   }
 
   const submissionId = typeof payload.submissionId === "string" ? payload.submissionId : null;
+  const confirmUrl =
+    typeof payload.confirmUrl === "string" && payload.confirmUrl.startsWith(`${normalizedServer}/submit/`)
+      ? payload.confirmUrl
+      : null;
   const issueUrl = typeof payload.issueUrl === "string" ? payload.issueUrl : null;
   const prUrl = typeof payload.prUrl === "string" ? payload.prUrl : null;
   const message =
@@ -211,6 +217,7 @@ async function submitViaHttp(opts: {
     modId: opts.bundle.modId,
     relativeModPath: opts.bundle.relativeModPath,
     submissionId,
+    confirmUrl,
     prUrl,
     issueUrl,
     serverUrl: normalizedServer,

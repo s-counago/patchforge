@@ -32,7 +32,12 @@ const en = {
   readyText: (files, lines) => `It adds ${lines} ${lines === 1 ? "line" : "lines"} across ${files} ${files === 1 ? "file" : "files"}. The safety check passed, but nobody has compiled or tested it yet.`,
   send: "Send for review",
   sendGithub: "Send as a pull request",
-  sendNote: "“Send for review” publishes the mod without your name. A pull request is public and uses your GitHub account.",
+  sendNote: "You finish on the Forgeware site, signed in with GitHub. Your GitHub name appears next to the mod.",
+  sendGithubNote: "A pull request goes straight to GitHub from your account.",
+  confirmTitle: "Not sent yet",
+  confirmText: "Sign in with GitHub on the site to finish sending it.",
+  confirm: "Finish on the site",
+  legal: "Forgeware is not affiliated with Anthropic, OpenAI or Google.",
   sending: "Sending…",
   sentTitle: "Sent for review",
   sentText: "A person will review it, and then it is compiled and tested before it appears on the site.",
@@ -75,7 +80,12 @@ const es = {
   readyText: (files, lines) => `Añade ${lines} ${lines === 1 ? "línea" : "líneas"} en ${files} ${files === 1 ? "archivo" : "archivos"}. Ha pasado la revisión de seguridad, pero todavía nadie lo ha compilado ni probado.`,
   send: "Enviar a revisión",
   sendGithub: "Enviar como pull request",
-  sendNote: "«Enviar a revisión» publica el mod sin tu nombre. Un pull request es público y usa tu cuenta de GitHub.",
+  sendNote: "Terminas en la web de Forgeware, con tu cuenta de GitHub. Tu nombre de GitHub aparecerá junto al mod.",
+  sendGithubNote: "Un pull request va directo a GitHub desde tu cuenta.",
+  confirmTitle: "Todavía no se ha enviado",
+  confirmText: "Inicia sesión con GitHub en la web para terminar de enviarlo.",
+  confirm: "Terminar en la web",
+  legal: "Forgeware no tiene relación con Anthropic, OpenAI ni Google.",
   sending: "Enviando…",
   sentTitle: "Enviado a revisión",
   sentText: "Lo revisará una persona. Después se compila y se prueba antes de aparecer en la web.",
@@ -139,7 +149,7 @@ function newPage(request, draft) {
           .join("")}
       </fieldset>
       <p class="message bad" id="error" role="alert" hidden></p>
-      <p class="soft small">${t.planNote}</p>
+      <p class="soft small">${t.planNote} ${t.legal}</p>
       <button class="button main" type="submit" ${usable.length && state.git ? "" : "disabled"}>${t.start}</button>
     </form>`;
   document.getElementById("new-form").addEventListener("submit", async (event) => {
@@ -193,12 +203,17 @@ async function buildPage(id) {
         ? `<div class="stack"><h2>${t.sentTitle}</h2><p>${t.sentText}</p>${link ? `<a href="${esc(link)}" target="_blank" rel="noreferrer">${t.sentLink}</a>` : `<p class="soft">${t.reference}: <code>${esc(job.submissionId)}</code></p>`}</div>`
         : ""
     }
+    ${
+      job.status === "ready" && job.confirmUrl
+        ? `<div class="message stack"><p><b>${t.confirmTitle}</b><br />${t.confirmText}</p><a class="button main" href="${esc(job.confirmUrl)}">${t.confirm}</a></div>`
+        : ""
+    }
     <div id="diff" ${patch ? "" : "hidden"}></div>
     ${
       job.status === "ready" && job.kind === "create"
         ? `<div class="stack"><div class="row"><button class="button main" type="button" data-send="forgeware">${t.send}</button>
            ${state.github ? `<button class="button" type="button" data-send="github">${t.sendGithub}</button>` : ""}</div>
-           <p class="soft small">${state.github ? t.sendNote : ""}</p><p class="message bad" id="send-error" role="alert" hidden></p></div>`
+           <p class="soft small">${t.sendNote}${state.github ? ` ${t.sendGithubNote}` : ""}</p><p class="message bad" id="send-error" role="alert" hidden></p></div>`
         : ""
     }
     ${job.modDir ? `<div class="row"><button class="text-button" type="button" id="update">${t.update}</button></div><p class="soft small">${t.folder} <code>${esc(job.modDir)}</code></p>` : ""}
@@ -229,7 +244,8 @@ async function buildPage(id) {
       for (const b of buttons) b.disabled = true;
       button.textContent = t.sending;
       try {
-        await api(`/api/builds/${id}/submit`, { via: button.dataset.send });
+        const { job: sent } = await api(`/api/builds/${id}/submit`, { via: button.dataset.send });
+        if (sent.confirmUrl && sent.status === "ready") location.assign(sent.confirmUrl);
       } catch (err) {
         const box = document.getElementById("send-error");
         box.textContent = err.message;

@@ -6,7 +6,7 @@ import { getCatalogModDetail } from "../registry.ts";
 import { parseRequestInput } from "../requests.ts";
 import { submitMod } from "../submit.ts";
 import { readStudioAsset, STUDIO_ASSETS } from "./assets.ts";
-import { StudioDb } from "./db.ts";
+import { StudioDb, type StudioJob } from "./db.ts";
 import { BuildQueue, type QueueDependencies } from "./queue.ts";
 
 export const DEFAULT_SITE = "https://forgeware.sejio.computer";
@@ -98,6 +98,21 @@ export function createStudioServer(opts: StudioOptions): StudioHandle {
     return data;
   };
 
+  /** The author finishes sending on the site, so ask it whether that has happened. */
+  const checkConfirmed = async (job: StudioJob): Promise<StudioJob> => {
+    const draft = /\/submit\/([a-f0-9]{32})$/.exec(job.confirmUrl ?? "")?.[1];
+    if (job.status !== "ready" || !draft) return job;
+    const data = (await fromSite(`/api/drafts/${draft}`).catch(() => null)) as {
+      draft: { submissionId: string | null; issueUrl: string | null };
+    } | null;
+    if (!data?.draft.submissionId) return job;
+    return queue.update(job.id, {
+      status: "submitted",
+      submissionId: data.draft.submissionId,
+      submissionUrl: data.draft.issueUrl,
+    });
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     assertLocalCaller(req);
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
@@ -159,7 +174,7 @@ export function createStudioServer(opts: StudioOptions): StudioHandle {
     if (action && !job) throw new HttpError(404, "That build does not exist.");
     if (action && job && get && !action[2]) {
       const mod = job.modDir && job.modId ? getCatalogModDetail(modsRoot, job.modId) : null;
-      return sendJson(res, 200, { job, log: queue.log(job.id), patch: mod?.patchDiff ?? null });
+      return sendJson(res, 200, { job: await checkConfirmed(job), log: queue.log(job.id), patch: mod?.patchDiff ?? null });
     }
     if (job && post && action?.[2] === "cancel") return sendJson(res, 200, { job: queue.cancel(job.id) });
     if (job && post && action?.[2] === "submit") {
@@ -171,6 +186,7 @@ export function createStudioServer(opts: StudioOptions): StudioHandle {
         serverUrl: siteUrl,
       });
       if (result.status !== "submitted") throw new HttpError(400, result.reason);
+      if (result.confirmUrl) return sendJson(res, 200, { job: queue.update(job.id, { confirmUrl: result.confirmUrl }) });
       return sendJson(res, 200, {
         job: queue.update(job.id, {
           status: "submitted",

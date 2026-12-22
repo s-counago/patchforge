@@ -17,6 +17,10 @@ export interface ModRequest {
   grade: "green" | "yellow";
   baseVersion: string | null;
   votes: number;
+  /** Whether the person looking has voted. */
+  voted: boolean;
+  /** GitHub name of whoever asked. */
+  author: string | null;
   createdAt: string;
 }
 

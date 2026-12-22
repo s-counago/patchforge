@@ -1,58 +1,56 @@
-# Forgeware — Motor y Catálogo de Software Open-Source Forjado a Medida
+# Forgeware
 
-Motor en TypeScript para crear y mantener **mods comunitarios declarativos** encima de repositorios open-source (como `anomalyco/hex`), con sincronización automática de releases, auditoría estática de seguridad, *rebase* por IA con *circuit breaker*, compilación aislada en GitHub Actions y escaparate público en Cloudflare (`https://forgeware.sejio.computer`).
+Add the feature your favourite open-source app is missing, and keep it working after every update.
 
-## Documentación del proyecto
+**[forgeware.sejio.computer](https://forgeware.sejio.computer)**
 
-- `docs/ROADMAP.md` — Estado actual y siguientes pasos ordenados (corto plazo, portal público y Fase 4).
-- `docs/ARCHITECTURE_AND_IDEAS.md` — Visión completa, arquitectura, compliance de IA, modos de fallo, monetización y lecciones de Fase 0–3 + E2E.
-- `docs/OPEN_DECISIONS.md` — Checklist de decisiones pendientes de producto, técnica, seguridad y negocio.
+A Forgeware mod is a small, readable change to an open-source app. When the app publishes a new version, Forgeware applies the change again, tests it, builds it in public on GitHub Actions and publishes the download.
 
-## Arquitectura del motor
+## Mods
 
-- `src/schema.ts` — Esquema tipado y validación de `mod.yaml` y `state.json`.
-- `src/github.ts` — Inspector de compatibilidad (🟢/🟡/🔴) y detector inteligente de releases/tags con `tagPattern`.
-- `src/auditor.ts` — Auditor estático de seguridad sobre `git diff` (bloquea red, procesos, `unsafe`, cambios en dependencias o scripts de build salvo política explícita).
-- `src/agent.ts` — Adaptadores *compliant* de agente para Tier 2:
-  - `openrouter`: API/OAuth créditos (`OPENROUTER_API_KEY` / `PATCHFORGE_AI_API_KEY`).
-  - `local-cli`: invoca tu propio CLI local (`claude`, `codex`, `gemini`) usando tu suscripción local.
-- `src/patcher.ts` — Pipeline de creación (`createMod`) y mantenimiento en 2 niveles (`syncMod`):
-  - **Tier 1 (0 tokens):** `git apply` limpio + fallback `--3way` con fetch puntual del tag base.
-  - **Tier 2 (IA con circuit breaker):** crea o re-aplica según `spec.md` respetando `budget.maxAttempts` y `budget.maxEstimatedCostUsd`.
-- `src/cli.ts` — Interfaz CLI (`inspect`, `check`, `audit`, `sync`, `create`).
-- `src/web/` + `web/` — Portal Web Comunitario (Catálogo con descarga directa de Releases + SHA-256, Inspector 🟢/🟡/🔴 con caché SQLite, Creador Power User y Cola SSE en tiempo real).
+| Mod | App | What it adds |
+|---|---|---|
+| [Daily Markdown log](mods/anomalyco-hex/daily-markdown-log) | [Hex](https://github.com/anomalyco/hex) | Saves everything you dictate to one Markdown file per day, on your computer |
 
-## Primer mod real incluido
+Forgeware is independent and not affiliated with the apps it modifies.
 
-`mods/anomalyco-hex/daily-markdown-log/` — **Hex+ Auto-Log Diario en Markdown**:
-- Guarda cada transcripción completada en `%USERPROFILE%\HexLogs\YYYY-MM-DD.md` (`~/HexLogs/YYYY-MM-DD.md` en Linux/macOS).
-- 0 dependencias nuevas (`Cargo.lock` intacto), 0 llamadas de red, tests unitarios incluidos en Rust.
+## Make a mod
 
-## Uso sin clonar este repositorio (CLI standalone `forgeware`)
+Forgeware Studio runs on your computer and uses the Claude Code, Codex or Antigravity you already have. Your sign-in stays in that app. You see the change before anything is sent. Details: [docs/LOCAL_AGENTS.md](docs/LOCAL_AGENTS.md).
 
-Una vez publicado en npm (o ejecutando el paquete empaquetado tras `npm run build`):
-
-```bash
-npx forgeware inspect anomalyco/hex
-npx forgeware create anomalyco/hex --name "Mi Mod" --prompt "Descripción detallada..." --agent local-cli --local-cli claude --submit
-npx forgeware submit ./mods/anomalyco-hex/mi-mod
-```
-
-## Comandos de desarrollo local
+Studio needs Git. To run it from source, with Node.js 24:
 
 ```bash
 npm install
-npm run build                                              # Compila el paquete CLI standalone en dist/
-npm test                                                   # 26 tests (motor, Inspector v2, CLI standalone, SQLite y Worker)
-npm run test:e2e                                           # 4 tests Playwright E2E (servidor real + Chrome headless)
-npm run test:all                                           # Typecheck + 30/30 tests
-npm run portal                                             # Arranca Forgeware Studio en http://127.0.0.1:3737
-npm run cf:deploy                                          # Empaqueta catálogo y despliega en Cloudflare (forgeware.sejio.computer)
+npm run studio
 ```
 
-## Compilar el `.exe` gratis en GitHub Actions (Fase 2)
+## How it works
 
-1. Crea un repositorio **público** en GitHub y sube este proyecto.
-2. *(Opcional, solo para Tier 2 cuando upstream rompa el diff)* Añade `OPENROUTER_API_KEY` en *Settings → Secrets and variables → Actions*.
-3. Ejecuta manualmente el workflow **Sync & Build Hex+ (Windows x64)** (o espera al cron diario).
-4. Descarga tu `hex-daily-log-<version>-windows-x64.exe` listo desde la pestaña **Releases**.
+1. `mods/<app>/<mod>/` holds the change (`patch.diff`), what it should do (`spec.md`) and how to build it (`mod.yaml`).
+2. On each new version, Forgeware tries to apply the change as it is. If the code around it moved, Git merges it. Only if both fail does an AI rewrite it, and a person reviews that.
+3. An automatic check blocks new network access, processes, dependencies and binary files unless the mod declares them.
+4. GitHub Actions runs the mod's tests and builds the app.
+
+| Path | Contents |
+|---|---|
+| `src/` | Engine and command-line tool |
+| `src/studio/`, `studio/` | Studio server and interface |
+| `src/cloudflare/`, `web/` | Public website |
+| `mods/` | Published mods |
+
+## Development
+
+```bash
+npm test                 # Engine, website API and Studio
+npm run test:e2e         # Website and Studio in a real browser
+npm run studio:exe       # Build the Windows app in dist-exe/
+npm run cf:deploy        # Deploy the website
+npm run submissions:import -- <id>   # Bring a submitted mod into the repo for review
+```
+
+More, in Spanish: [roadmap](docs/ROADMAP.md), [open decisions](docs/OPEN_DECISIONS.md), [architecture](docs/ARCHITECTURE_AND_IDEAS.md).
+
+## License
+
+MIT. Each mod also follows the licence of the app it changes.

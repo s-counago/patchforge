@@ -1,0 +1,72 @@
+/* Shared by the public site and Studio */
+@font-face {
+  font-family: "Archivo";
+  src: url("/fonts/archivo.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#ffffff, #15110f);
+  --panel: light-dark(#f3f1f0, #211b18);
+  --ink: light-dark(#17120f, #f6f1ee);
+  --soft: light-dark(#635a55, #b5aaa4);
+  --line: light-dark(#dcd6d3, #3a312d);
+  --hot: #ff5a1f;
+  --on-hot: #17120f;
+  --link: light-dark(#b63300, #ff8a5c);
+  --add-bg: light-dark(#e2f6e6, #14301d);
+  --add: light-dark(#0c5a24, #9be3b0);
+  --del-bg: light-dark(#fde8e6, #3a1815);
+  --del: light-dark(#94190f, #ffb0a8);
+}
+
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.55 "Archivo", system-ui, sans-serif; overflow-x: clip; }
+h1, h2, h3 { margin: 0; line-height: 1.06; font-stretch: 112%; font-weight: 800; letter-spacing: -0.02em; text-wrap: balance; }
+h1 { font-size: clamp(34px, 5vw, 58px); }
+h2 { font-size: clamp(26px, 3vw, 36px); }
+h3 { font-size: 19px; font-stretch: 105%; letter-spacing: -0.01em; line-height: 1.2; }
+p { margin: 0; max-width: 66ch; text-wrap: pretty; }
+a { color: var(--link); text-underline-offset: 3px; }
+ul, ol { margin: 0; padding: 0; list-style: none; }
+code, pre { font: 14px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; }
+code { overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
+[hidden] { display: none !important; }
+
+.soft { color: var(--soft); }
+.small { font-size: 15px; }
+
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 10px 22px; border: 2px solid var(--ink); border-radius: 6px; background: transparent; color: var(--ink); font: inherit; font-weight: 650; text-decoration: none; cursor: pointer; }
+.button:hover { background: var(--ink); color: var(--ground); }
+.button.main { background: var(--ink); color: var(--ground); }
+.button.main:hover { background: var(--hot); border-color: var(--hot); color: var(--on-hot); }
+.button:disabled { opacity: 0.5; cursor: default; pointer-events: none; }
+.text-button { padding: 8px 0; min-height: 44px; border: 0; background: none; color: var(--link); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+label, .label { display: block; font-weight: 650; }
+label .soft { font-weight: 400; }
+input[type="text"], textarea { width: 100%; margin-top: 6px; padding: 12px 14px; border: 2px solid var(--line); border-radius: 6px; background: var(--ground); color: var(--ink); font: inherit; }
+input[type="text"]:focus, textarea:focus { border-color: var(--ink); outline: 0; }
+textarea { min-height: 150px; resize: vertical; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--hot); width: 20px; height: 20px; margin: 0; flex: none; }
+
+.message { padding: 14px 16px; border-radius: 6px; background: var(--panel); }
+.message.bad { background: var(--del-bg); color: var(--del); }
+
+details > summary { cursor: pointer; font-weight: 650; padding: 14px 0; }
+.diff { margin: 0; max-height: 560px; overflow: auto; border-radius: 6px; background: var(--panel); padding: 12px 0; }
+.diff span { display: block; width: max-content; min-width: 100%; padding: 0 16px; white-space: pre; }
+.diff .add { background: var(--add-bg); color: var(--add); }
+.diff .del { background: var(--del-bg); color: var(--del); }
+.diff .file { font-weight: 700; padding-top: 12px; }
+.diff .hunk { color: var(--soft); }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+  html { scroll-behavior: auto; }
+}

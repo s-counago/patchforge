@@ -60,12 +60,7 @@ Se descarta **Apple (iOS/macOS)** deliberadamente por burocracia, coste de cuent
 
 ## 5. Compliance de IA y uso de suscripciones
 
-- **Anthropic (Claude Pro/Max):** prohíbe estrictamente usar tokens OAuth de suscripciones de consumo dentro de portales web de terceros (bloqueos y baneos). Solo permite API o *Platform OAuth with Linked Billing*.
-- **OpenAI (ChatGPT Plus/Pro):** tiene *"Sign in with ChatGPT"* para apps aprobadas/partners, aparte de la API estándar.
-- **OpenRouter OAuth (PKCE):** 100% *compliant* en web, conexión en 1 clic sin copiar keys (pago por créditos del usuario).
-- **Solución híbrida implementada en PatchForge:**
-  1. **En el portal web:** OpenRouter OAuth / Linked Billing / API key BYOK (con tope de gasto).
-  2. **Para suscripciones de consumo (Claude Code, Codex, Gemini CLI):** modo **CLI local (`--agent local-cli`)**; el usuario corre 1 comando en su máquina usando legítimamente su suscripción local y sube el parche al portal comunitario, que lo audita, compila y distribuye.
+La web pública no usa la IA de nadie. Studio inicia en local la app oficial que cada persona ya tiene instalada y con su sesión abierta. Permisos, términos y fuentes: `docs/LOCAL_AGENTS.md`.
 
 ---
 

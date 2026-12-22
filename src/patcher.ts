@@ -1,11 +1,13 @@
-import { execFileSync, execSync } from "node:child_process";
+import { execFile, execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import YAML from "yaml";
 import type { AgentAdapter } from "./agent.ts";
 import { NullAgentAdapter } from "./agent.ts";
 import { auditDiff, type AuditReport } from "./auditor.ts";
+import { gitProgram } from "./exec.ts";
 import {
   inspectRepository,
   resolveLatestUpstreamVersion,
@@ -53,7 +55,7 @@ export interface SyncResult {
 }
 
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync("git", args, {
+  return execFileSync(gitProgram(), args, {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -92,17 +94,20 @@ function extractWorkingTreeDiff(checkoutDir: string): string {
   return diff;
 }
 
-function cloneUpstreamAtRef(
+async function cloneUpstreamAtRef(
   repoUrl: string,
   ref: string,
   destDir: string,
-): { sha: string } {
+  signal?: AbortSignal,
+): Promise<{ sha: string }> {
   fs.rmSync(destDir, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(destDir), { recursive: true });
 
-  execFileSync("git", ["clone", "--depth", "1", "--branch", ref, repoUrl, destDir], {
+  // Async so Studio stays responsive while a large repository downloads
+  await promisify(execFile)(gitProgram(), ["clone", "--depth", "1", "--branch", ref, repoUrl, destDir], {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 16 * 1024 * 1024,
+    signal,
   });
 
   const sha = runGit(destDir, ["rev-parse", "HEAD"]).trim();
@@ -164,7 +169,7 @@ export async function syncMod(opts: SyncOptions): Promise<SyncResult> {
       : `https://github.com/${config.upstream.repo}.git`);
 
   try {
-    const { sha: targetSha } = cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir);
+    const { sha: targetSha } = await cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir);
 
     fs.mkdirSync(workRoot, { recursive: true });
     fs.writeFileSync(tempPatchFile, previousPatch, "utf8");
@@ -378,6 +383,8 @@ export interface CreateModOptions {
   runTestCommand?: string;
   scaffoldOnly?: boolean;
   overwrite?: boolean;
+  signal?: AbortSignal;
+  onStage?: (stage: "cloning" | "writing" | "checking", attempt?: number) => void;
 }
 
 export interface CreateModResult {
@@ -614,15 +621,22 @@ export async function createMod(opts: CreateModOptions): Promise<CreateModResult
   let verifiedAudit: AuditReport | null = null;
 
   try {
-    targetSha = cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir).sha;
+    opts.onStage?.("cloning");
+    targetSha = (await cloneUpstreamAtRef(repoUrl, targetTag, checkoutDir, opts.signal)).sha;
     for (let attempt = 1; attempt <= config.budget.maxAttempts; attempt++) {
       if (estimatedCostUsd >= config.budget.maxEstimatedCostUsd) {
         lastError = `Circuit breaker activado: coste estimado ($${estimatedCostUsd.toFixed(4)}) alcanzó el tope ($${config.budget.maxEstimatedCostUsd}).`;
         break;
       }
 
+      if (opts.signal?.aborted) {
+        lastError = "Build cancelled.";
+        break;
+      }
+
       aiAttempts = attempt;
       resetWorkingTree(checkoutDir);
+      opts.onStage?.("writing", attempt);
 
       let aiResult;
       try {
@@ -656,6 +670,7 @@ export async function createMod(opts: CreateModOptions): Promise<CreateModResult
         }
       }
 
+      opts.onStage?.("checking", attempt);
       const candidateDiff = extractWorkingTreeDiff(checkoutDir);
       const candidateAudit = auditDiff(candidateDiff, config.auditPolicy);
       if (!candidateAudit.passed) {

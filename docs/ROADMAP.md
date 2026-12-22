@@ -2,7 +2,7 @@
 
 Estado actual del proyecto y plan ordenado hacia la **Vertical Slice E2E** y publicación en Cloudflare.
 
-*Última revisión: 2026-12-11. Las decisiones de diseño y producto están en `docs/OPEN_DECISIONS.md`.*
+*Última revisión: 2026-12-22. Las decisiones de diseño y producto están en `docs/OPEN_DECISIONS.md`.*
 
 ---
 
@@ -19,25 +19,28 @@ Estado actual del proyecto y plan ordenado hacia la **Vertical Slice E2E** y pub
 - **Fase 3 — Portal Web Comunitario con descargas reales y seguridad endurecida:**
   - Catálogo Normi conectado a los Releases publicados (`latest.json` cacheado en SQLite) con botón directo **Descargar `.exe`**, hash **SHA-256** copiable y enlace al log público de compilación.
   - Pestaña *"Pedir / Crear Mod"* conectada al comando real `npm run cli -- create`.
-  - Lista cerrada para `localCli` (`claude`, `codex`, `gemini`), validación de `Content-Type`/`Origin` y `PATCHFORGE_PUBLIC_MODE=1` para despliegues públicos sin ejecución local.
   - Licencia `MIT` añadida en `LICENSE`.
+- **Web nueva y Forgeware Studio (rama `feat/safe-handoff-and-portal`, sin desplegar):**
+  - Web pública rehecha, en inglés por defecto y con español. Ya no muestra comandos para pegar en la terminal.
+  - Studio: app local que usa el Claude Code, Codex o Antigravity de cada persona. Ver `docs/LOCAL_AGENTS.md`.
+  - Peticiones, votos (uno por visitante) y envíos con límites, guardados en D1.
 
 ---
 
-## Siguientes pasos inmediatos (Vertical Slice E2E → Público)
+## Siguientes pasos
 
-1. **Verificar en Windows el primer binario publicado (`Hex+ v3.8.1`)**
-   - Descargar `hex-daily-log-3.8.1-windows-x64.exe` desde el botón del Catálogo (servido desde el Release `hex-daily-markdown-log-latest`).
-   - Hacer un dictado real y comprobar `%USERPROFILE%\HexLogs\YYYY-MM-DD.md` y que el auto-updater oficial permanece en `updates off`.
-2. **Segundo mod real creado con `npm run cli -- create`**
-   - Generar un segundo mod completo (sobre `anomalyco/hex` o un segundo repo open-source 🟢) usando el nuevo flujo `create` con suscripción CLI local, verificando su test de regresión y auditoría.
-3. **Escaparate público low-volume en Cloudflare (Pages / Workers)**
-   - Publicar la cara pública del portal en Cloudflare (0 € en low-volume, dominio propio, HTTPS y anti-DDoS de serie):
-     - Catálogo Normi leyendo `<modId>-latest` con caché en Edge.
-     - Inspector de compatibilidad `🟢/🟡/🔴` en vivo con caché.
-     - Flujo de petición de mods nuevos (generando el comando `cli create` para Power Users o Issue estructurado para la comunidad).
-4. **Distribución sin fricción en Windows / Linux**
-   - Publicar manifiesto automático de **Scoop** (actualizaciones en 1 comando sin tocar `updater.rs`) y añadir target Linux (`.deb` / binario) aprovechando el mismo pipeline aislado.
+1. **Publicar lo que hay en la rama**
+   - Fusionar, desplegar el Worker (`npm run cf:deploy`) y lanzar el workflow *Publish Forgeware Studio*.
+   - Publicar `forgeware` en npm y poner `FORGEWARE_NPM_PUBLISHED` a `"1"` en `wrangler.jsonc`.
+   - Crear el secreto `GITHUB_ISSUES_TOKEN` (solo permiso de Issues) para recibir un aviso por cada mod enviado.
+2. **Comprobar el mod de Hex con un dictado real** en Windows: archivo en `%USERPROFILE%\HexLogs` y actualizador oficial desactivado.
+3. **Mod de perfiles para T3 Code** (`pingdotgg/t3code`, MIT)
+   - Cada perfil tiene sus propios proyectos y datos, en su propia ventana.
+   - Punto de partida: la PR cerrada #51202. Hay que extraer solo los perfiles y citar a quien la escribió.
+   - Su `TRADEMARK.md` exige nombre, icono y marca propios, y decir que no es oficial.
+   - Necesita una receta de compilación nueva (pnpm + Electron). La actual solo sirve para Hex.
+4. **Instalación y actualizaciones sin fricción:** Scoop y Winget, y Linux después.
+5. **Crecimiento:** aviso cuando una petición esté lista, insignia para los README de los proyectos.
 
 ---
 

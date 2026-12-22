@@ -1,10 +1,15 @@
 schemaVersion: 1
 id: hex-daily-markdown-log
-name: "Hex+ Auto-Log Diario en Markdown"
+name: "Daily Markdown log for Hex"
 description: >
-  Guarda automáticamente cada dictado completado en un archivo diario Markdown
-  en %USERPROFILE%\HexLogs\YYYY-MM-DD.md (o ~/HexLogs/YYYY-MM-DD.md en Linux/macOS),
-  con hora, aplicación activa y texto transcrito, sin dependencias externas ni llamadas de red.
+  Everything you dictate in Hex is also saved to one Markdown file per day,
+  with the time and the app you were using. The files stay on your computer.
+i18n:
+  es:
+    name: "Diario en Markdown para Hex"
+    description: >
+      Todo lo que dictas en Hex se guarda también en un archivo Markdown por día,
+      con la hora y la app que estabas usando. Los archivos se quedan en tu ordenador.
 
 upstream:
   repo: anomalyco/hex

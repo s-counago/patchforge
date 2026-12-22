@@ -386,6 +386,51 @@ export function forgeRepoSlug(opts?: GitHubRequestOptions): string {
   return (opts?.forgeRepo || readNodeEnv("PATCHFORGE_FORGE_REPO") || "s-counago/patchforge").trim();
 }
 
+/** Reads the `<!-- patchforge-feed: {...} -->` JSON the build workflow writes into each release. */
+function parseReleaseFeed(rel: GitHubRelease, modId: string): ModReleaseDownload | null {
+  const match = /<!--\s*patchforge-feed:\s*(\{[\s\S]*?\})\s*-->/.exec(rel.body ?? "");
+  if (!match?.[1]) return null;
+  let feed: Record<string, unknown>;
+  try {
+    feed = JSON.parse(match[1]) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (typeof feed.downloadUrl !== "string" || typeof feed.fileName !== "string") return null;
+  const upstreamTag = typeof feed.upstreamTag === "string" ? feed.upstreamTag : rel.tag_name;
+  return {
+    modId: typeof feed.modId === "string" ? feed.modId : modId,
+    upstreamTag,
+    version: typeof feed.version === "string" ? feed.version : upstreamTag.replace(/^v/i, ""),
+    platform: typeof feed.platform === "string" ? feed.platform : "windows-x64",
+    fileName: feed.fileName,
+    sizeBytes: typeof feed.sizeBytes === "number" ? feed.sizeBytes : null,
+    sha256: typeof feed.sha256 === "string" ? feed.sha256 : null,
+    downloadUrl: feed.downloadUrl,
+    releaseUrl: rel.html_url,
+    workflowRunUrl: typeof feed.workflowRunUrl === "string" ? feed.workflowRunUrl : null,
+    builtAt: typeof feed.builtAt === "string" ? feed.builtAt : rel.published_at,
+  };
+}
+
+/** Every published build of a mod, newest first. */
+export async function fetchModHistory(
+  modId: string,
+  forgeRepo?: string,
+  opts?: GitHubRequestOptions,
+): Promise<ModReleaseDownload[]> {
+  const repo = forgeRepo || forgeRepoSlug(opts);
+  const releases = await fetchJson<GitHubRelease[]>(
+    `${ghApiBase(opts)}/repos/${repo}/releases?per_page=100`,
+    opts,
+  );
+  return releases
+    .filter((rel) => !rel.draft && rel.tag_name.startsWith(`${modId}-`) && !rel.tag_name.endsWith("-latest"))
+    .map((rel) => parseReleaseFeed(rel, modId))
+    .filter((rel): rel is ModReleaseDownload => rel !== null && rel.modId === modId)
+    .sort((a, b) => (b.builtAt ?? "").localeCompare(a.builtAt ?? ""));
+}
+
 export async function fetchLatestModRelease(
   modId: string,
   forgeRepo?: string,
@@ -403,33 +448,9 @@ export async function fetchLatestModRelease(
     return null;
   }
 
-  // 1. Fast path: embedded <!-- patchforge-feed: {...} --> JSON inside the release body (0 extra hops)
-  const embeddedMatch = /<!--\s*patchforge-feed:\s*(\{[\s\S]*?\})\s*-->/.exec(rel.body ?? "");
-  if (embeddedMatch?.[1]) {
-    try {
-      const feed = JSON.parse(embeddedMatch[1]) as Record<string, unknown>;
-      if (typeof feed.downloadUrl === "string" && typeof feed.fileName === "string") {
-        return {
-          modId: typeof feed.modId === "string" ? feed.modId : modId,
-          upstreamTag: typeof feed.upstreamTag === "string" ? feed.upstreamTag : rel.tag_name,
-          version:
-            typeof feed.version === "string"
-              ? feed.version
-              : String(feed.upstreamTag ?? rel.tag_name).replace(/^v/i, ""),
-          platform: typeof feed.platform === "string" ? feed.platform : "windows-x64",
-          fileName: feed.fileName,
-          sizeBytes: typeof feed.sizeBytes === "number" ? feed.sizeBytes : null,
-          sha256: typeof feed.sha256 === "string" ? feed.sha256 : null,
-          downloadUrl: feed.downloadUrl,
-          releaseUrl: rel.html_url,
-          workflowRunUrl: typeof feed.workflowRunUrl === "string" ? feed.workflowRunUrl : null,
-          builtAt: typeof feed.builtAt === "string" ? feed.builtAt : rel.published_at,
-        };
-      }
-    } catch {
-      // Fall through to latest.json asset
-    }
-  }
+  // 1. Fast path: feed embedded in the release body (0 extra hops)
+  const embedded = parseReleaseFeed(rel, modId);
+  if (embedded) return embedded;
 
   // 2. Fallback: fetch attached latest.json asset
   const latestAsset = rel.assets.find((a) => a.name === "latest.json");

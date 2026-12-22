@@ -8,3 +8,7 @@ test-results/
 .env
 .dev.vars
 .wrangler/
+dist-exe/
+
+# Notas locales
+PENDIENTES.md

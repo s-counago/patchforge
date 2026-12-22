@@ -11,6 +11,7 @@ function printHelp(): void {
   console.log(`Forgeware — Living Open-Source Mods CLI
 
 Uso:
+  npx forgeware studio [--dir <carpeta>] [--port <n>] [--no-open]
   npx forgeware inspect <owner/repo> [--json]
   npx forgeware create <owner/repo> --name "<Nombre>" --prompt "<Función>" [--submit] [opciones]
   npx forgeware submit <mod-dir> [--mode auto|http|gh-pr] [--server <url>] [--dry-run] [--json]
@@ -26,7 +27,7 @@ Opciones de create:
   --platforms <lista>      Plataformas separadas por coma (ej. windows-x64,linux-x64)
   --target-tag <tag>       Forzar un tag/rama concreto
   --agent <tipo>           local-cli (default) | openrouter | none
-  --local-cli <bin>        claude (default) | codex | gemini
+  --local-cli <bin>        claude (default) | codex | agy | gemini
   --test-cmd <cmd>         Comando opcional de tests para validar antes de guardar
   --scaffold-only          Generar solo mod.yaml y spec.md sin invocar IA
   --overwrite              Sobrescribir si la carpeta destino ya existe
@@ -46,7 +47,7 @@ Opciones de sync:
   --target-tag <tag>       Forzar un tag/rama upstream concreto (ej. v3.8.1)
   --checkout-out <dir>     Conservar el repo parcheado en <dir> para compilarlo en CI
   --agent <tipo>           none (default) | openrouter | local-cli
-  --local-cli <bin>        CLI local para --agent local-cli: claude (default) | codex | gemini
+  --local-cli <bin>        CLI local para --agent local-cli: claude (default) | codex | agy | gemini
   --test-cmd <cmd>         Comando opcional de verificación dentro del checkout
   --dry-run                No sobrescribe patch.diff ni state.json
   --json                   Salida estructurada en JSON (útil para GitHub Actions)
@@ -116,6 +117,18 @@ async function main(): Promise<void> {
 
   if (command === "--version" || command === "-v") {
     console.log("0.1.0");
+    return;
+  }
+
+  if (command === "studio") {
+    const studioFlags = parseFlags(process.argv.slice(3));
+    // Loaded on demand: other commands must not require node:sqlite
+    const { startStudio } = await import("./studio/start.ts");
+    await startStudio({
+      homeDir: typeof studioFlags.dir === "string" ? studioFlags.dir : undefined,
+      port: typeof studioFlags.port === "string" ? Number(studioFlags.port) : undefined,
+      open: !studioFlags["no-open"],
+    });
     return;
   }
 

@@ -1,0 +1,61 @@
+name: Publish Forgeware Studio (Windows x64)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: publish-studio
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run studio:exe
+      - run: npx playwright install chromium
+      - name: Test the packaged app in a real browser
+        run: npx playwright test
+        env:
+          E2E_STUDIO_EXE: dist-exe/forgeware-studio-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio
+          if-no-files-found: error
+          path: |
+            dist-exe/forgeware-studio-windows-x64.exe
+            dist-exe/forgeware-studio-windows-x64.exe.sha256
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio
+      - name: Replace the files of the studio-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          sha256sum --check forgeware-studio-windows-x64.exe.sha256
+          NOTES="Forgeware Studio for Windows, built from commit ${GITHUB_SHA}. Build log: ${RUN_URL}"
+          if gh release view studio-latest >/dev/null 2>&1; then
+            gh release edit studio-latest --notes "$NOTES"
+          else
+            gh release create studio-latest --target "$GITHUB_SHA" --latest=false --title "Forgeware Studio" --notes "$NOTES"
+          fi
+          gh release upload studio-latest forgeware-studio-windows-x64.exe forgeware-studio-windows-x64.exe.sha256 --clobber

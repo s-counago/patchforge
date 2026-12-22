@@ -2,7 +2,7 @@
 
 Lista viva de decisiones de producto, técnicas y legales. Las Fases 0–3 y la vertical slice E2E están en marcha; lo que sigue abierto condiciona la evolución pública y la Fase 4.
 
-*Última revisión: 2026-12-11.*
+*Última revisión: 2026-12-22.*
 
 ---
 
@@ -13,7 +13,7 @@ Lista viva de decisiones de producto, técnicas y legales. Las Fases 0–3 y la 
 - [ ] **Organización y registro de mods:** decidir si el proyecto se mueve a una organización con el nombre definitivo, y si el registro comunitario vive en el mismo repo que el motor/portal o en un repo separado (`patchforge-registry`) para aceptar PRs comunitarios más limpio.
 
 ## 2. Alcance y evolución de la Fase 3 (Portal Web y Hosting)
-- [x] **MVP local del portal (DECIDIDO e IMPLEMENTADO):** Catálogo Normi con descarga directa + Inspector 🟢/🟡/🔴 con caché SQLite + Creador Power User (`cli create` local compliant + OpenRouter BYOK) + Cola FIFO + Semáforo SSE en vivo.
+- [x] **Web pública y Studio separados (DECIDIDO e IMPLEMENTADO):** la web enseña mods y recoge peticiones; Studio crea mods en el ordenador de cada persona. La web nunca genera comandos con texto de otras personas.
 - [x] **Stack web del MVP (DECIDIDO e IMPLEMENTADO):** Backend Node 24 + TypeScript + SQLite nativo (`node:sqlite`) reutilizando directamente `src/` + frontend ligero sin build step (`web/`).
 - [x] **Hosting público low-volume (DECIDIDO):** usar **Cloudflare** (Pages / Workers, y opcionalmente D1/R2 si crece) para el escaparate público y API ligera, manteniendo **GitHub Actions** únicamente para su uso legítimo open-source (compilar 1 vez por release nueva con logs públicos auditables). Se descarta GitHub Pages y se evita mantener un VPS Linux mientras el volumen sea bajo.
 - [x] **Persistencia del resultado de un sync en CI (DECIDIDO e IMPLEMENTADO):** tras compilar y publicar en verde:
@@ -38,8 +38,9 @@ Lista viva de decisiones de producto, técnicas y legales. Las Fases 0–3 y la 
 
 ## 4. Seguridad, moderación y legalidad
 - [x] **Puerta de publicación al catálogo Normi (ACTIVA):** revisión humana por PR sobre `mods/` + auditoría estática automática en CI (`ci.yml`) + revisión humana también cuando Tier 2 reescribe un parche en CI.
-- [x] **Modo `local-cli` endurecido (DECIDIDO e IMPLEMENTADO):** lista blanca estricta (`claude`, `codex`, `gemini`) tanto en CLI como en servidor, y desactivación completa de trabajos locales cuando `PATCHFORGE_PUBLIC_MODE=1`.
-- [ ] **Límites de abuso en endpoints públicos:** rate-limit en Cloudflare (WAF / Workers) y GitHub OAuth cuando se abra envío directo desde web.
+- [x] **Agentes locales endurecidos (DECIDIDO e IMPLEMENTADO):** lista cerrada con permisos mínimos y rutas absolutas. Detalle en `docs/LOCAL_AGENTS.md`.
+- [ ] **Claude dentro de Studio:** confirmar con Anthropic que iniciar el Claude Code de cada usuario desde una app de terceros encaja en sus términos (ver `docs/LOCAL_AGENTS.md`).
+- [x] **Límites de abuso en endpoints públicos (IMPLEMENTADO):** límite por minuto en Cloudflare, 5 peticiones y 10 envíos al día por visitante, un voto por visitante. GitHub OAuth queda como opción si aparece spam.
 - [ ] **Marcas registradas y licencias:** mantener nombres diferenciados (`Hex+ (Community Mod)`), enlace visible al upstream y su licencia, y mecanismo rápido de *opt-out* para autores.
 
 ## 5. Escalado a varios mods y monetización

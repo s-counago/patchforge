@@ -9,5 +9,5 @@
     "newLine": "lf"
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/cloudflare/**", "src/web/**"]
+  "exclude": ["src/cloudflare/**", "src/studio/app.ts"]
 }

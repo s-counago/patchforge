@@ -21,7 +21,13 @@
       "database_id": "a4484278-bd59-44e4-8369-91d0629fdbc4"
     }
   ],
+  "ratelimits": [
+    { "name": "WRITE_LIMITER", "namespace_id": "3701", "simple": { "limit": 10, "period": 60 } },
+    { "name": "READ_LIMITER", "namespace_id": "3702", "simple": { "limit": 30, "period": 60 } }
+  ],
   "vars": {
+    // Set to "1" after publishing the npm package; until then the site hides the npx command
+    "FORGEWARE_NPM_PUBLISHED": "0",
     "PATCHFORGE_FORGE_REPO": "s-counago/patchforge",
     "PATCHFORGE_PUBLIC_MODE": "1"
   }

@@ -1,0 +1,43 @@
+schemaVersion: 1
+id: hex-tray-language
+name: "Language switcher for Hex"
+description: >
+  Changes the dictation language from the Hex icon in the taskbar, without
+  opening Settings. The languages you use most are at the top of the list.
+i18n:
+  es:
+    name: "Cambio rápido de idioma para Hex"
+    description: >
+      Cambia el idioma de dictado desde el icono de Hex en la barra de tareas, sin
+      abrir los ajustes. Los idiomas que más usas salen los primeros de la lista.
+
+upstream:
+  repo: anomalyco/hex
+  strategy: releases
+  tagPattern: "^v\\d+\\.\\d+\\.\\d+$"
+  ignorePrereleases: true
+  fallbackBranch: dev
+
+platforms:
+  windows-x64:
+    workflow: .github/workflows/sync-and-build-windows.yml
+    testCommand: "cargo test --locked --release -- tray_language tray_menu"
+    buildCommand: "cargo build --locked --release"
+    artifactPath: "target/release/hex.exe"
+    outputNamePattern: "hex-tray-language-{version}-windows-x64.exe"
+
+auditPolicy:
+  allowNetworkCalls: false
+  allowProcessSpawn: false
+  allowUnsafeCode: false
+  allowDependencyChanges: false
+  allowBuildScriptChanges: false
+  allowedPaths:
+    - "src/desktop.rs"
+    - "src/desktop/tray_language.rs"
+    - "src/desktop/tray_menu.rs"
+    - "src/windows/rune.rs"
+
+budget:
+  maxAttempts: 3
+  maxEstimatedCostUsd: 0.50

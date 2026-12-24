@@ -1,0 +1,435 @@
+diff --git a/src/desktop/i18n/settings_rows.rs b/src/desktop/i18n/settings_rows.rs
+index 21e4d94..08ae7f7 100644
+--- a/src/desktop/i18n/settings_rows.rs
++++ b/src/desktop/i18n/settings_rows.rs
+@@ -8,6 +8,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+     ("New settings window", ["Nowe okno ustawień", "新的设置窗口", "新しい設定ウィンドウ", "Neues Einstellungsfenster", "Nueva ventana de ajustes", "Нове вікно налаштувань"]),
+     ("Flat groups, plainer names and one-click controls in every settings view", ["Płaskie grupy, prostsze nazwy i sterowanie jednym kliknięciem w każdym widoku ustawień", "每个设置页面都使用扁平分组、更直白的名称和一键操作", "すべての設定画面で、フラットなグループ、わかりやすい名前、ワンクリックの操作", "Flache Gruppen, klarere Namen und Steuerungen per Klick in allen Einstellungen", "Grupos planos, nombres más claros y controles de un clic en todos los ajustes", "Пласкі групи, простіші назви й керування в один клік у всіх налаштуваннях"]),
+     ("Names and terms Hex should spell your way", ["Nazwy i terminy, które Hex ma pisać po twojemu", "希望 Hex 按你的方式拼写的名称和术语", "Hex にあなたの書き方で綴ってほしい名前や用語", "Namen und Begriffe, die Hex so schreiben soll wie du", "Nombres y términos que Hex debe escribir a tu manera", "Назви й терміни, які Hex має писати по-вашому"]),
++    ("Interface size", ["Rozmiar interfejsu", "界面大小", "表示サイズ", "Größe der Oberfläche", "Tamaño de la interfaz", "Розмір інтерфейсу"]),
+     ("Dictation language", ["Język dyktowania", "听写语言", "音声入力の言語", "Diktiersprache", "Idioma de dictado", "Мова диктування"]),
+     ("Open Hex at login", ["Otwieraj Hex po zalogowaniu", "登录时打开 Hex", "ログイン時に Hex を開く", "Hex beim Anmelden öffnen", "Abrir Hex al iniciar sesión", "Відкривати Hex після входу"]),
+     ("Prefer the Mac's mic over AirPods", ["Wolę mikrofon Maca niż AirPods", "优先使用 Mac 的麦克风而不是 AirPods", "AirPods より Mac のマイクを優先", "Mac-Mikrofon statt AirPods bevorzugen", "Preferir el micrófono del Mac a los AirPods", "Віддавати перевагу мікрофону Mac, а не AirPods"]),
+@@ -68,6 +69,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+     ("New settings window", "Nouvelle fenêtre des réglages"),
+     ("Flat groups, plainer names and one-click controls in every settings view", "Groupes à plat, noms plus clairs et réglages en un clic dans tous les réglages"),
+     ("Names and terms Hex should spell your way", "Noms et termes que Hex doit écrire à votre façon"),
++    ("Interface size", "Taille de l'interface"),
+     ("Dictation language", "Langue de dictée"),
+     ("Open Hex at login", "Ouvrir Hex à la connexion"),
+     ("Prefer the Mac's mic over AirPods", "Préférer le micro du Mac aux AirPods"),
+@@ -128,6 +130,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+     ("New settings window", "Nova janela de ajustes"),
+     ("Flat groups, plainer names and one-click controls in every settings view", "Grupos planos, nomes mais claros e controles de um clique em todos os ajustes"),
+     ("Names and terms Hex should spell your way", "Nomes e termos que o Hex deve escrever do seu jeito"),
++    ("Interface size", "Tamanho da interface"),
+     ("Dictation language", "Idioma do ditado"),
+     ("Open Hex at login", "Abrir o Hex ao iniciar sessão"),
+     ("Prefer the Mac's mic over AirPods", "Preferir o microfone do Mac aos AirPods"),
+@@ -188,6 +191,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+     ("New settings window", "Новое окно настроек"),
+     ("Flat groups, plainer names and one-click controls in every settings view", "Плоские группы, понятные названия и управление в один клик во всех настройках"),
+     ("Names and terms Hex should spell your way", "Имена и термины, которые Hex должен писать по-вашему"),
++    ("Interface size", "Размер интерфейса"),
+     ("Dictation language", "Язык диктовки"),
+     ("Open Hex at login", "Открывать Hex при входе"),
+     ("Prefer the Mac's mic over AirPods", "Предпочитать микрофон Mac, а не AirPods"),
+@@ -248,6 +252,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+     ("New settings window", "Új beállítási ablak"),
+     ("Flat groups, plainer names and one-click controls in every settings view", "Lapos csoportok, egyszerűbb nevek és egykattintásos vezérlők minden beállításban"),
+     ("Names and terms Hex should spell your way", "Nevek és kifejezések, amelyeket a Hex a te írásmódod szerint írjon"),
++    ("Interface size", "Felület mérete"),
+     ("Dictation language", "Diktálás nyelve"),
+     ("Open Hex at login", "Hex megnyitása bejelentkezéskor"),
+     ("Prefer the Mac's mic over AirPods", "A Mac mikrofonja az AirPods helyett"),
+@@ -308,6 +313,7 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
+     ("New settings window", "Yeni ayarlar penceresi"),
+     ("Flat groups, plainer names and one-click controls in every settings view", "Tüm ayarlarda düz gruplar, daha sade adlar ve tek tıkla denetimler"),
+     ("Names and terms Hex should spell your way", "Hex'in sizin yazdığınız gibi yazması gereken adlar ve terimler"),
++    ("Interface size", "Arayüz boyutu"),
+     ("Dictation language", "Dikte dili"),
+     ("Open Hex at login", "Oturum açılınca Hex'i aç"),
+     ("Prefer the Mac's mic over AirPods", "AirPods yerine Mac'in mikrofonunu tercih et"),
+diff --git a/src/rune_ui.rs b/src/rune_ui.rs
+index 5a0ddb8..61809f3 100644
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -66,6 +66,7 @@ mod host;
+ mod hotkey_keys;
+ mod hud_lab;
+ mod icons;
++mod interface_size;
+ #[cfg(hex_live_knobs)]
+ mod knobs;
+ mod labs;
+@@ -597,6 +598,7 @@ pub(crate) struct Ui {
+     #[cfg(hex_capture)]
+     routing: scrawl::routing_rules::Routing,
+     window_scale: window_lifecycle::WindowScale,
++    interface_size: interface_size::InterfaceSize,
+     tour: Option<onboarding::Tour>,
+     /// The new first run over the tour (Labs).
+     first_run: Option<onboarding_kit::Onboard>,
+@@ -752,6 +754,7 @@ impl Ui {
+             #[cfg(hex_capture)]
+             routing: scrawl::routing_rules::Routing::default(),
+             window_scale: window_lifecycle::WindowScale::default(),
++            interface_size: interface_size::InterfaceSize::default(),
+             tour: None,
+             first_run: None,
+             platform: platform::PlatformState::new(platform::Capabilities::current()),
+@@ -1244,6 +1247,9 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+     if find_popover::open_key(ui, event, tx) || shortcuts::on_key(ui, event, tx) {
+         return true;
+     }
++    if interface_size::on_key(ui, event) {
++        return true;
++    }
+     // Ctrl+Q quits Hex on Linux, as Quit Hex in the sidebar does (#808).
+     // macOS's menu bar owns ⌘Q; Windows quits from its tray.
+     #[cfg(target_os = "linux")]
+@@ -1349,6 +1355,7 @@ fn setup(ui: &mut Ui, waker: Waker) {
+         }
+         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || waker());
+         ui.service = Service::Live(Box::new(Backend::connect(connect, wake)));
++        ui.interface_size = interface_size::InterfaceSize::load();
+     }
+ }
+ 
+@@ -1510,7 +1517,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
+ // View
+ 
+ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
+-    let text_scale = cx.system_text_scale();
++    let text_scale = ui.interface_size.zoom(cx.system_text_scale());
+     cx.zoom(text_scale);
+     ui.window_scale.observe(text_scale, cx.window_size());
+     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
+diff --git a/src/rune_ui/find_popover/catalog.rs b/src/rune_ui/find_popover/catalog.rs
+index 77ee069..abc755d 100644
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -425,6 +425,8 @@ fn general(ui: &Ui, c: &mut Catalog) {
+         tr_both("Interface language"),
+     )
+     .keywords("ui language translation locale display");
++    c.add(g, "interface-size", application, tr_both("Interface size"))
++        .keywords("ui scale zoom text font bigger larger smaller readable");
+     if settings::updates_itself(ui) {
+         c.add(g, "update-channel", application, tr_both("Update channel"))
+             .keywords("stable beta dev updates version release");
+diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
+index 2f318f8..d9d561f 100644
+--- a/src/rune_ui/general.rs
++++ b/src/rune_ui/general.rs
+@@ -1095,6 +1095,17 @@ pub(super) fn application(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow
+         },
+         layer,
+     ));
++    rows.push(pick_row(
++        ui,
++        p,
++        "interface-size",
++        &PANEL,
++        tr("Interface size"),
++        super::interface_size::InterfaceSize::labels(),
++        ui.interface_size.index(),
++        |ui, index| ui.interface_size.choose(index),
++        layer,
++    ));
+     if s::updates_itself(ui) && v2 {
+         rows.push(page_v2::dev_builds_row(ui, p));
+     } else if s::updates_itself(ui) {
+diff --git a/src/rune_ui/general/page_v2.rs b/src/rune_ui/general/page_v2.rs
+index 413c8fd..75b86ea 100644
+--- a/src/rune_ui/general/page_v2.rs
++++ b/src/rune_ui/general/page_v2.rs
+@@ -85,6 +85,7 @@ const GROUPS: &[(&str, &[&str])] = &[
+             "enable-on-launch",
+             "dock-icon",
+             "interface-language",
++            "interface-size",
+             "update-channel",
+             "terminal-paste",
+             "clipboard-restore",
+diff --git a/src/rune_ui/interface_size.rs b/src/rune_ui/interface_size.rs
+new file mode 100644
+index 0000000..f820709
+--- /dev/null
++++ b/src/rune_ui/interface_size.rs
+@@ -0,0 +1,275 @@
++//! General › Interface size: how large the settings window draws, on top of
++//! the system's text size. Ctrl (⌘ on a Mac) with `+`, `-` and `0` steps
++//! through the same sizes. The choice lives in its own small file beside
++//! `settings.json`, so Hex's settings file keeps the shape it shipped with.
++
++use std::fs;
++use std::io;
++use std::path::{Path, PathBuf};
++
++use rune::Key;
++
++use super::Ui;
++
++const FILE_NAME: &str = "interface-size.txt";
++
++/// The sizes on offer, in percent, and what the menu calls them.
++const SIZES: [(u16, &str); 6] = [
++    (100, "100%"),
++    (110, "110%"),
++    (125, "125%"),
++    (150, "150%"),
++    (175, "175%"),
++    (200, "200%"),
++];
++
++/// The largest zoom the panes are laid out for. A system text size already
++/// past it stays as the system asks.
++const MAX_ZOOM: f32 = 2.0;
++
++/// The chosen size. Fixtures have no file, so they start at 100% and save
++/// nothing.
++#[derive(Debug, Default)]
++pub(super) struct InterfaceSize {
++    index: usize,
++    file: Option<PathBuf>,
++}
++
++impl InterfaceSize {
++    /// The saved size, for the window a person uses.
++    pub(super) fn load() -> Self {
++        match crate::app_paths::support_dir() {
++            Ok(directory) => Self::read(directory.join(FILE_NAME)),
++            Err(error) => {
++                tracing::warn!(%error, "the interface size cannot be saved");
++                Self::default()
++            }
++        }
++    }
++
++    /// A missing file, or one that names no size on offer, is 100%.
++    fn read(file: PathBuf) -> Self {
++        let index = fs::read_to_string(&file)
++            .ok()
++            .and_then(|text| text.trim().parse::<u16>().ok())
++            .and_then(|saved| SIZES.iter().position(|(percent, _)| *percent == saved))
++            .unwrap_or(0);
++        Self {
++            index,
++            file: Some(file),
++        }
++    }
++
++    pub(super) fn index(&self) -> usize {
++        self.index
++    }
++
++    pub(super) fn labels() -> Vec<&'static str> {
++        SIZES.iter().map(|(_, label)| *label).collect()
++    }
++
++    /// The window's zoom at the system's text scale.
++    pub(super) fn zoom(&self, system: f32) -> f32 {
++        let system = if system.is_finite() && system > 0.0 {
++            system
++        } else {
++            1.0
++        };
++        let chosen = f32::from(SIZES[self.index].0) / 100.0;
++        (system * chosen).min(MAX_ZOOM.max(system))
++    }
++
++    /// Shows the size at `index` and saves it. A failed save still applies
++    /// until Hex closes.
++    pub(super) fn choose(&mut self, index: usize) {
++        if index == self.index || index >= SIZES.len() {
++            return;
++        }
++        self.index = index;
++        if let Some(file) = &self.file
++            && let Err(error) = save(file, SIZES[index].0)
++        {
++            tracing::warn!(%error, "could not save the interface size");
++        }
++    }
++}
++
++fn save(file: &Path, percent: u16) -> io::Result<()> {
++    if let Some(directory) = file.parent() {
++        fs::create_dir_all(directory)?;
++    }
++    crate::durable::write(file, percent.to_string().as_bytes())
++}
++
++/// Ctrl with `+`, `-` or `0`, as in a browser. Returns whether the key was
++/// one of them.
++pub(super) fn on_key(ui: &mut Ui, event: &rune::KeyEvent) -> bool {
++    let Key::Command(key) = event.key else {
++        return false;
++    };
++    if event.mods.alt {
++        return false;
++    }
++    let size = &mut ui.interface_size;
++    match key {
++        // `=` is the unshifted `+` key on a US keyboard.
++        '+' | '=' => size.choose((size.index + 1).min(SIZES.len() - 1)),
++        '-' => size.choose(size.index.saturating_sub(1)),
++        '0' => size.choose(0),
++        _ => return false,
++    }
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use rune::text::TextSystem;
++    use rune::{Env, KeyEvent, Mods, Runtime};
++
++    use super::super::{SCENES, Service, offscreen, on_key as window_key, poll, view};
++    use super::*;
++    use crate::app_settings::AppSettings;
++
++    /// The settings window on fixture data, drawn without a screen.
++    fn window(scene: &str, size: (f32, f32)) -> Runtime<Ui> {
++        let mut state = Ui::with(AppSettings::default(), Service::Fixture(Vec::new()));
++        let (_, apply) = SCENES.iter().find(|(name, _)| *name == scene).unwrap();
++        apply(&mut state);
++        let env = Env {
++            system_dark: true,
++            scale: 1.0,
++        };
++        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
++        let mut rt = offscreen::runtime(state, view, size, env, text);
++        rt.poll = Some(poll);
++        rt.on_key = Some(window_key);
++        settle(&mut rt);
++        rt
++    }
++
++    fn settle(rt: &mut Runtime<Ui>) {
++        for _ in 0..60 {
++            rt.frame(1.0 / 60.0);
++        }
++        rt.settle_all();
++        rt.frame(0.0);
++    }
++
++    fn tap(rt: &mut Runtime<Ui>, key: &str) {
++        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
++        rt.pointer_down(x, y);
++        rt.pointer_up(x, y);
++        settle(rt);
++    }
++
++    fn press(rt: &mut Runtime<Ui>, key: char) {
++        rt.key(KeyEvent {
++            key: Key::Command(key),
++            mods: Mods {
++                cmd: true,
++                ..Mods::default()
++            },
++        });
++        settle(rt);
++    }
++
++    #[test]
++    fn interface_size_row_zooms_the_window() {
++        let mut rt = window("windows-settings", (980.0, 2800.0));
++        assert_eq!(rt.zoom(), 1.0, "100% is the size Hex ships with");
++        for (index, zoom) in [(2, 1.25), (0, 1.0)] {
++            tap(&mut rt, "interface-size-control-trigger");
++            tap(&mut rt, &format!("option{index}"));
++            assert!((rt.zoom() - zoom).abs() < 1e-4, "{} vs {zoom}", rt.zoom());
++        }
++    }
++
++    #[test]
++    fn interface_size_follows_the_browser_shortcuts() {
++        let mut rt = window("history", (980.0, 760.0));
++        for (key, zoom) in [('+', 1.1), ('=', 1.25), ('-', 1.1), ('0', 1.0), ('-', 1.0)] {
++            press(&mut rt, key);
++            assert!((rt.zoom() - zoom).abs() < 1e-4, "{key}: {}", rt.zoom());
++        }
++        for _ in 0..SIZES.len() + 2 {
++            press(&mut rt, '+');
++        }
++        assert!((rt.zoom() - MAX_ZOOM).abs() < 1e-4, "it stops at 200%");
++    }
++
++    #[test]
++    fn interface_size_keeps_the_page_and_sidebar_inside_the_window() {
++        for index in 0..SIZES.len() {
++            let mut rt = window("windows-settings", (980.0, 760.0));
++            rt.update(|ui, _| ui.interface_size.choose(index));
++            settle(&mut rt);
++            let (width, height) = rt.viewport();
++            for key in ["panel", "footer"] {
++                let suffix = format!("/{key}");
++                let rect = rt
++                    .elements()
++                    .into_iter()
++                    .find(|e| {
++                        !e.exiting && (e.key.as_deref() == Some(key) || e.path.ends_with(&suffix))
++                    })
++                    .unwrap_or_else(|| panic!("no element {key}"))
++                    .rect;
++                assert!(
++                    rect[0] + rect[2] <= width + 0.5 && rect[1] + rect[3] <= height + 0.5,
++                    "{key} at {}: {rect:?} in {width}x{height}",
++                    SIZES[index].1
++                );
++            }
++        }
++    }
++
++    fn at(percent: u16) -> InterfaceSize {
++        InterfaceSize {
++            index: SIZES
++                .iter()
++                .position(|(candidate, _)| *candidate == percent)
++                .unwrap(),
++            file: None,
++        }
++    }
++
++    #[test]
++    fn interface_size_multiplies_the_system_scale_up_to_what_the_panes_fit() {
++        assert_eq!(at(100).zoom(1.0), 1.0);
++        assert_eq!(at(150).zoom(1.0), 1.5);
++        assert_eq!(at(125).zoom(1.2), 1.5);
++        assert_eq!(at(200).zoom(1.5), MAX_ZOOM);
++        // Windows goes to 225%: Hex's own size never shrinks that.
++        assert_eq!(at(100).zoom(2.25), 2.25);
++        assert_eq!(at(200).zoom(2.25), 2.25);
++        assert_eq!(at(150).zoom(f32::NAN), 1.5);
++    }
++
++    #[test]
++    fn interface_size_labels_match_their_percentages() {
++        for (percent, label) in SIZES {
++            assert_eq!(label, format!("{percent}%"));
++        }
++    }
++
++    #[test]
++    fn interface_size_is_remembered_and_a_damaged_file_means_100() {
++        let directory =
++            std::env::temp_dir().join(format!("hex-interface-size-{}", std::process::id()));
++        let file = directory.join(FILE_NAME);
++        let _ = fs::remove_dir_all(&directory);
++
++        let mut size = InterfaceSize::read(file.clone());
++        assert_eq!(size.index(), 0, "no file yet");
++        size.choose(3);
++        assert_eq!(InterfaceSize::read(file.clone()).index(), 3);
++        size.choose(SIZES.len());
++        assert_eq!(size.index(), 3, "an unknown size changes nothing");
++
++        for damaged in ["", "big", "137", "-150"] {
++            fs::write(&file, damaged).unwrap();
++            assert_eq!(InterfaceSize::read(file.clone()).index(), 0, "{damaged:?}");
++        }
++        fs::remove_dir_all(&directory).unwrap();
++    }
++}

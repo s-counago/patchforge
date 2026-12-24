@@ -1,0 +1,372 @@
+diff --git a/src/desktop.rs b/src/desktop.rs
+index 48a9fae..34752ab 100644
+--- a/src/desktop.rs
++++ b/src/desktop.rs
+@@ -20,4 +20,6 @@ pub(crate) mod permission_guide;
+ pub(crate) mod process_exit;
+ #[cfg(any(target_os = "linux", target_os = "windows"))]
+ pub(crate) mod tray_icon;
++#[cfg(target_os = "windows")]
++pub(crate) mod tray_language;
+ pub(crate) mod tray_menu;
+diff --git a/src/desktop/tray_language.rs b/src/desktop/tray_language.rs
+new file mode 100644
+index 0000000..b818fc5
+--- /dev/null
++++ b/src/desktop/tray_language.rs
+@@ -0,0 +1,268 @@
++//! The tray's Language submenu: the dictation language of the selected speech
++//! model, changed without opening Settings. The languages a person is likely
++//! to want come first: Auto, the one in use, the ones picked here lately and
++//! the system's own. Every other language the model knows follows by name.
++
++use std::fs;
++use std::path::PathBuf;
++use std::sync::{Mutex, PoisonError};
++
++use rune::TrayItem;
++
++use crate::app_settings::AppSettings;
++use crate::desktop::i18n::tr;
++use crate::transcription::models::{
++    AUTO_LANGUAGE, ModelDefinition, definition, known_language, language_name, menu_order,
++};
++
++const FILE_NAME: &str = "tray-languages.txt";
++const ID_PREFIX: &str = "language:";
++/// How many languages picked from the tray stay near the top.
++const RECENT_LIMIT: usize = 4;
++
++/// The submenu's content, compared to know when the tray needs a new menu.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub(crate) struct LanguageMenu {
++    current: &'static str,
++    /// Shown above the separator.
++    likely: Vec<&'static str>,
++    others: Vec<&'static str>,
++    enabled: bool,
++}
++
++impl LanguageMenu {
++    /// `None` when there is nothing to choose: the selected model knows one
++    /// language, or is not downloaded.
++    pub(crate) fn new(
++        settings: &AppSettings,
++        preparing: bool,
++        installed: impl Fn(&ModelDefinition, &str) -> bool,
++        recent: &[String],
++        system: &[String],
++    ) -> Option<Self> {
++        let selection = &settings.transcription;
++        let model = definition(selection.model);
++        if !installed(&model, &selection.language) {
++            return None;
++        }
++        let current = known_language(&selection.language)?;
++        let offered: Vec<&'static str> = menu_order(&model.language_choices())
++            .into_iter()
++            .filter(|code| known_language(code).is_some())
++            .collect();
++        if offered.len() <= 1 {
++            return None;
++        }
++        let is_likely = |code: &str| {
++            code == AUTO_LANGUAGE
++                || code == current
++                || recent.iter().any(|language| language == code)
++                || system.iter().any(|tag| primary_subtag(tag) == code)
++        };
++        let (likely, others) = offered.into_iter().partition(|code| is_likely(code));
++        Some(Self {
++            current,
++            likely,
++            others,
++            enabled: !preparing,
++        })
++    }
++
++    pub(crate) fn item(&self) -> TrayItem {
++        let mut items: Vec<TrayItem> = self.likely.iter().map(|code| self.row(code)).collect();
++        if !self.others.is_empty() {
++            items.push(TrayItem::Separator);
++            items.extend(self.others.iter().map(|code| self.row(code)));
++        }
++        let title = format!("{} · {}", tr("Language"), language_name(self.current));
++        TrayItem::submenu(title, items)
++    }
++
++    fn row(&self, code: &str) -> TrayItem {
++        let selected = code == self.current;
++        TrayItem::check(
++            format!("{ID_PREFIX}{code}"),
++            language_name(code),
++            selected,
++        )
++        .enabled(self.enabled && !selected)
++    }
++}
++
++/// The language behind a menu item's id.
++pub(crate) fn from_id(id: &str) -> Option<&'static str> {
++    known_language(id.strip_prefix(ID_PREFIX)?)
++}
++
++/// `pt-BR` and `zh_Hans_CN` yield `pt` and `zh`.
++fn primary_subtag(tag: &str) -> String {
++    tag.split(['-', '_'])
++        .next()
++        .unwrap_or_default()
++        .to_ascii_lowercase()
++}
++
++/// The languages picked from the tray, newest first; `None` until read.
++static RECENT: Mutex<Option<Vec<String>>> = Mutex::new(None);
++
++pub(crate) fn recent() -> Vec<String> {
++    RECENT
++        .lock()
++        .unwrap_or_else(PoisonError::into_inner)
++        .get_or_insert_with(|| {
++            file()
++                .and_then(|file| fs::read_to_string(file).ok())
++                .map(|text| parse(&text))
++                .unwrap_or_default()
++        })
++        .clone()
++}
++
++/// Keeps `picked`, and the language it replaced, near the top of the menu.
++pub(crate) fn remember(picked: &str, replaced: &str) {
++    let languages = with_newest(recent(), picked, replaced);
++    if let Some(file) = file()
++        && let Err(error) = crate::durable::write(&file, languages.join("\n").as_bytes())
++    {
++        tracing::warn!(%error, "could not save the tray's recent languages");
++    }
++    *RECENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(languages);
++}
++
++fn file() -> Option<PathBuf> {
++    // Tests never read or write the person's own list.
++    if cfg!(test) {
++        return None;
++    }
++    crate::app_paths::support_dir()
++        .ok()
++        .map(|directory| directory.join(FILE_NAME))
++}
++
++fn parse(text: &str) -> Vec<String> {
++    text.lines()
++        .filter_map(known_language)
++        .take(RECENT_LIMIT)
++        .map(str::to_owned)
++        .collect()
++}
++
++fn with_newest(mut languages: Vec<String>, picked: &str, replaced: &str) -> Vec<String> {
++    for code in [replaced, picked] {
++        languages.retain(|language| language != code);
++        languages.insert(0, code.to_owned());
++    }
++    languages.truncate(RECENT_LIMIT);
++    languages
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
++
++    fn settings(model: TranscriptionModelId, language: &str) -> AppSettings {
++        let mut settings = AppSettings::default();
++        settings.remember_transcription(TranscriptionSelection {
++            model,
++            language: language.into(),
++        });
++        settings
++    }
++
++    fn strings(codes: &[&str]) -> Vec<String> {
++        codes.iter().map(|code| (*code).to_owned()).collect()
++    }
++
++    fn menu(language: &str, recent: &[&str], system: &[&str]) -> LanguageMenu {
++        LanguageMenu::new(
++            &settings(TranscriptionModelId::WhisperLargeV3Turbo, language),
++            false,
++            |_, _| true,
++            &strings(recent),
++            &strings(system),
++        )
++        .expect("Whisper knows many languages")
++    }
++
++    #[test]
++    fn tray_language_lists_the_likely_languages_before_the_rest() {
++        let menu = menu("pl", &["de"], &["es-ES", "en_US"]);
++        assert_eq!(menu.likely, [AUTO_LANGUAGE, "en", "de", "pl", "es"]);
++        assert!(menu.others.contains(&"fr"));
++        assert!(
++            menu.others.iter().all(|code| !menu.likely.contains(code)),
++            "a language is offered once"
++        );
++    }
++
++    #[test]
++    fn tray_language_shows_the_language_in_use_and_never_offers_it_again() {
++        let TrayItem::Submenu { label, items, .. } = menu("pl", &[], &["en-US"]).item() else {
++            panic!("a submenu");
++        };
++        assert!(label.ends_with("Polish"), "{label}");
++        let checked: Vec<(&str, bool)> = items
++            .iter()
++            .filter_map(|item| match item {
++                TrayItem::Check {
++                    id,
++                    checked: true,
++                    enabled,
++                    ..
++                } => Some((id.as_str(), *enabled)),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(checked, [("language:pl", false)]);
++        assert!(items.iter().any(|item| matches!(item, TrayItem::Separator)));
++    }
++
++    #[test]
++    fn tray_language_hides_when_there_is_nothing_to_choose() {
++        let english = settings(TranscriptionModelId::ParakeetUnifiedEnglish, "en");
++        assert_eq!(
++            LanguageMenu::new(&english, false, |_, _| true, &[], &[]),
++            None,
++            "one language"
++        );
++        let whisper = settings(TranscriptionModelId::WhisperLargeV3Turbo, "pl");
++        assert_eq!(
++            LanguageMenu::new(&whisper, false, |_, _| false, &[], &[]),
++            None,
++            "not downloaded"
++        );
++    }
++
++    #[test]
++    fn tray_language_waits_while_a_model_is_getting_ready() {
++        let whisper = settings(TranscriptionModelId::WhisperLargeV3Turbo, "pl");
++        let menu = LanguageMenu::new(&whisper, true, |_, _| true, &[], &[]).unwrap();
++        let TrayItem::Submenu { items, .. } = menu.item() else {
++            panic!("a submenu");
++        };
++        assert!(
++            items
++                .iter()
++                .all(|item| !matches!(item, TrayItem::Check { enabled: true, .. }))
++        );
++    }
++
++    #[test]
++    fn tray_language_ids_round_trip_and_reject_anything_else() {
++        assert_eq!(from_id("language:pl"), Some("pl"));
++        assert_eq!(from_id("language:auto"), known_language(AUTO_LANGUAGE));
++        assert_eq!(from_id("language:klingon"), None);
++        assert_eq!(from_id("model:pl"), None);
++    }
++
++    #[test]
++    fn tray_language_remembers_both_sides_of_a_switch() {
++        let first = with_newest(Vec::new(), "pl", "en");
++        assert_eq!(first, ["pl", "en"]);
++        assert_eq!(with_newest(first, "en", "pl"), ["en", "pl"]);
++        let many = with_newest(strings(&["de", "fr", "it", "es"]), "pl", "de");
++        assert_eq!(many, ["pl", "de", "fr", "it"]);
++        assert_eq!(parse("pl\nnonsense\n\nde\n"), ["pl", "de"]);
++    }
++}
+diff --git a/src/desktop/tray_menu.rs b/src/desktop/tray_menu.rs
+index 93c0c6b..7cbfc82 100644
+--- a/src/desktop/tray_menu.rs
++++ b/src/desktop/tray_menu.rs
+@@ -61,6 +61,9 @@ mod tray {
+         /// on the clipboard.
+         CopyLastDictationAudio,
+         UseModel(TranscriptionModelId),
++        /// The selected model with another dictation language.
++        #[cfg(target_os = "windows")]
++        UseLanguage(&'static str),
+         /// The update item: restart into it, download it, or switch channel.
+         Update,
+         ToggleListening,
+@@ -74,6 +77,10 @@ mod tray {
+     impl TrayCommand {
+         /// The command behind a menu item's id.
+         pub(crate) fn from_id(id: &str) -> Option<Self> {
++            #[cfg(target_os = "windows")]
++            if let Some(language) = crate::desktop::tray_language::from_id(id) {
++                return Some(Self::UseLanguage(language));
++            }
+             Some(match id {
+                 "show" => Self::Show,
+                 "paste-last" => Self::PasteLast,
+@@ -113,6 +120,9 @@ mod tray {
+         /// Labs › Copy dictation audio: `None` hides its item, `Some`
+         /// lists it, enabled while a kept recording can be copied.
+         pub(crate) dictation_audio: Option<bool>,
++        /// `None` while the selected model has no other language to offer.
++        #[cfg(target_os = "windows")]
++        pub(crate) language: Option<crate::desktop::tray_language::LanguageMenu>,
+     }
+ 
+     impl TrayView {
+@@ -129,6 +139,8 @@ mod tray {
+                 models,
+                 meetings: None,
+                 dictation_audio: None,
++                #[cfg(target_os = "windows")]
++                language: None,
+             }
+         }
+ 
+@@ -217,6 +229,8 @@ mod tray {
+                     }),
+                 ));
+             }
++            #[cfg(target_os = "windows")]
++            menu.extend(self.language.as_ref().map(|language| language.item()));
+             menu.push(TrayItem::Separator);
+             // A stop under way still holds Restart to update: the recorder
+             // is finishing that meeting.
+diff --git a/src/windows/rune.rs b/src/windows/rune.rs
+index c61120d..ca01b05 100644
+--- a/src/windows/rune.rs
++++ b/src/windows/rune.rs
+@@ -734,6 +734,13 @@ fn tray_view_for(published: &Published, dictation_audio: Option<bool>) -> TrayVi
+     TrayView {
+         meetings: crate::meeting::runtime::tray_state(),
+         dictation_audio,
++        language: crate::desktop::tray_language::LanguageMenu::new(
++            &published.settings,
++            published.transcription.preparing.is_some(),
++            crate::transcription::models::is_installed,
++            &crate::desktop::tray_language::recent(),
++            &rune::system_languages(),
++        ),
+         ..TrayView::new(
+             published.listener.running,
+             published.state,
+@@ -993,6 +1000,15 @@ fn create_tray(window: rune::AppHandle<Ui>) -> Result<rune::Tray> {
+                             language: published.settings.transcription_for_model(model).language,
+                         }
+                     }
++                    TrayCommand::UseLanguage(language) => {
++                        let Some(published) = published else { return };
++                        let current = &published.settings.transcription;
++                        crate::desktop::tray_language::remember(language, &current.language);
++                        Request::ChooseModel {
++                            model: current.model,
++                            language: language.into(),
++                        }
++                    }
+                     TrayCommand::Update => {
+                         let Some(action) = published.and_then(|published| {
+                             crate::desktop::tray_menu::update_action(&published.update_status)

@@ -1,0 +1,44 @@
+name: Revisar todos los mods
+
+on:
+  schedule:
+    # Evita el minuto :00 (alta contención en GitHub Actions)
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    name: Buscar los mods del catálogo
+    runs-on: ubuntu-latest
+    outputs:
+      mods: ${{ steps.find.outputs.mods }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: find
+        run: |
+          MODS=$(find mods -name mod.yaml -printf '%h\n' | sort | jq -Rnc '[inputs]')
+          echo "$MODS"
+          echo "mods=$MODS" >> "$GITHUB_OUTPUT"
+
+  sync:
+    name: ${{ matrix.mod }}
+    needs: list
+    strategy:
+      # Un mod que falla no deja sin actualizar a los demás. De uno en uno, porque
+      # cada mod puede guardar su estado en main.
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        mod: ${{ fromJson(needs.list.outputs.mods) }}
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/sync-and-build-windows.yml
+    with:
+      mod_dir: ${{ matrix.mod }}
+    secrets: inherit

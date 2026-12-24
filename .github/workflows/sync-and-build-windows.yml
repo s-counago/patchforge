@@ -1,9 +1,19 @@
 name: Sync & Build Hex+ (Windows x64)
 
+# La revisión diaria de todos los mods está en sync-all-mods.yml, que llama a este workflow.
+# Lanzado desde una rama que no sea main, compila y prueba el mod pero no publica nada.
 on:
-  schedule:
-    # Evita el minuto :00 (alta contención en GitHub Actions)
-    - cron: "23 6 * * *"
+  workflow_call:
+    inputs:
+      mod_dir:
+        type: string
+        required: true
+      target_tag:
+        type: string
+        default: ""
+      force_build:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       mod_dir:
@@ -272,7 +282,7 @@ jobs:
   publish-and-persist:
     name: Publicar Release y persistir estado (aislado)
     needs: [check-and-sync, build-windows-x64]
-    if: needs.check-and-sync.outputs.needs_build == 'true'
+    if: needs.check-and-sync.outputs.needs_build == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write

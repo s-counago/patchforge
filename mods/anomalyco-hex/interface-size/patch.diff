@@ -154,10 +154,10 @@ index 413c8fd..75b86ea 100644
              "clipboard-restore",
 diff --git a/src/rune_ui/interface_size.rs b/src/rune_ui/interface_size.rs
 new file mode 100644
-index 0000000..eb0d518
+index 0000000..f820709
 --- /dev/null
 +++ b/src/rune_ui/interface_size.rs
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,275 @@
 +//! General › Interface size: how large the settings window draws, on top of
 +//! the system's text size. Ctrl (⌘ on a Mac) with `+`, `-` and `0` steps
 +//! through the same sizes. The choice lives in its own small file beside
@@ -283,7 +283,105 @@ index 0000000..eb0d518
 +
 +#[cfg(test)]
 +mod tests {
++    use rune::text::TextSystem;
++    use rune::{Env, KeyEvent, Mods, Runtime};
++
++    use super::super::{SCENES, Service, offscreen, on_key as window_key, poll, view};
 +    use super::*;
++    use crate::app_settings::AppSettings;
++
++    /// The settings window on fixture data, drawn without a screen.
++    fn window(scene: &str, size: (f32, f32)) -> Runtime<Ui> {
++        let mut state = Ui::with(AppSettings::default(), Service::Fixture(Vec::new()));
++        let (_, apply) = SCENES.iter().find(|(name, _)| *name == scene).unwrap();
++        apply(&mut state);
++        let env = Env {
++            system_dark: true,
++            scale: 1.0,
++        };
++        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
++        let mut rt = offscreen::runtime(state, view, size, env, text);
++        rt.poll = Some(poll);
++        rt.on_key = Some(window_key);
++        settle(&mut rt);
++        rt
++    }
++
++    fn settle(rt: &mut Runtime<Ui>) {
++        for _ in 0..60 {
++            rt.frame(1.0 / 60.0);
++        }
++        rt.settle_all();
++        rt.frame(0.0);
++    }
++
++    fn tap(rt: &mut Runtime<Ui>, key: &str) {
++        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
++        rt.pointer_down(x, y);
++        rt.pointer_up(x, y);
++        settle(rt);
++    }
++
++    fn press(rt: &mut Runtime<Ui>, key: char) {
++        rt.key(KeyEvent {
++            key: Key::Command(key),
++            mods: Mods {
++                cmd: true,
++                ..Mods::default()
++            },
++        });
++        settle(rt);
++    }
++
++    #[test]
++    fn interface_size_row_zooms_the_window() {
++        let mut rt = window("windows-settings", (980.0, 2800.0));
++        assert_eq!(rt.zoom(), 1.0, "100% is the size Hex ships with");
++        for (index, zoom) in [(2, 1.25), (0, 1.0)] {
++            tap(&mut rt, "interface-size-control-trigger");
++            tap(&mut rt, &format!("option{index}"));
++            assert!((rt.zoom() - zoom).abs() < 1e-4, "{} vs {zoom}", rt.zoom());
++        }
++    }
++
++    #[test]
++    fn interface_size_follows_the_browser_shortcuts() {
++        let mut rt = window("history", (980.0, 760.0));
++        for (key, zoom) in [('+', 1.1), ('=', 1.25), ('-', 1.1), ('0', 1.0), ('-', 1.0)] {
++            press(&mut rt, key);
++            assert!((rt.zoom() - zoom).abs() < 1e-4, "{key}: {}", rt.zoom());
++        }
++        for _ in 0..SIZES.len() + 2 {
++            press(&mut rt, '+');
++        }
++        assert!((rt.zoom() - MAX_ZOOM).abs() < 1e-4, "it stops at 200%");
++    }
++
++    #[test]
++    fn interface_size_keeps_the_page_and_sidebar_inside_the_window() {
++        for index in 0..SIZES.len() {
++            let mut rt = window("windows-settings", (980.0, 760.0));
++            rt.update(|ui, _| ui.interface_size.choose(index));
++            settle(&mut rt);
++            let (width, height) = rt.viewport();
++            for key in ["panel", "footer"] {
++                let suffix = format!("/{key}");
++                let rect = rt
++                    .elements()
++                    .into_iter()
++                    .find(|e| {
++                        !e.exiting && (e.key.as_deref() == Some(key) || e.path.ends_with(&suffix))
++                    })
++                    .unwrap_or_else(|| panic!("no element {key}"))
++                    .rect;
++                assert!(
++                    rect[0] + rect[2] <= width + 0.5 && rect[1] + rect[3] <= height + 0.5,
++                    "{key} at {}: {rect:?} in {width}x{height}",
++                    SIZES[index].1
++                );
++            }
++        }
++    }
 +
 +    fn at(percent: u16) -> InterfaceSize {
 +        InterfaceSize {
@@ -333,83 +431,5 @@ index 0000000..eb0d518
 +            assert_eq!(InterfaceSize::read(file.clone()).index(), 0, "{damaged:?}");
 +        }
 +        fs::remove_dir_all(&directory).unwrap();
-+    }
-+}
-diff --git a/src/rune_ui/tests.rs b/src/rune_ui/tests.rs
-index 4a6cb06..46cb153 100644
---- a/src/rune_ui/tests.rs
-+++ b/src/rune_ui/tests.rs
-@@ -4729,6 +4729,7 @@ fn goldens() {
- 
- mod application_picker;
- mod drop_transcribe;
-+mod interface_size;
- mod meeting_again;
- mod my_languages;
- mod onboarding_check;
-diff --git a/src/rune_ui/tests/interface_size.rs b/src/rune_ui/tests/interface_size.rs
-new file mode 100644
-index 0000000..f49d52a
---- /dev/null
-+++ b/src/rune_ui/tests/interface_size.rs
-@@ -0,0 +1,60 @@
-+//! General › Interface size, in the real window.
-+
-+use super::*;
-+
-+fn press(rt: &mut Runtime<Ui>, key: char) {
-+    rt.key(KeyEvent {
-+        key: Key::Command(key),
-+        mods: Mods {
-+            cmd: true,
-+            ..Mods::default()
-+        },
-+    });
-+    settle(rt);
-+}
-+
-+#[test]
-+fn interface_size_zooms_the_window_from_its_row() {
-+    let mut rt = runtime("portal", true, TALL_SIZE);
-+    assert_eq!(rt.zoom(), 1.0, "100% is the size Hex ships with");
-+    pick(&mut rt, "interface-size", 2);
-+    assert!((rt.zoom() - 1.25).abs() < 1e-4);
-+    pick(&mut rt, "interface-size", 0);
-+    assert_eq!(rt.zoom(), 1.0);
-+}
-+
-+#[test]
-+fn interface_size_follows_the_browser_shortcuts() {
-+    let mut rt = runtime("history", true, PANE_SIZE);
-+    press(&mut rt, '+');
-+    assert!((rt.zoom() - 1.1).abs() < 1e-4);
-+    press(&mut rt, '=');
-+    assert!((rt.zoom() - 1.25).abs() < 1e-4);
-+    press(&mut rt, '-');
-+    assert!((rt.zoom() - 1.1).abs() < 1e-4);
-+    for _ in 0..10 {
-+        press(&mut rt, '+');
-+    }
-+    assert!((rt.zoom() - 2.0).abs() < 1e-4, "it stops at 200%");
-+    press(&mut rt, '0');
-+    assert_eq!(rt.zoom(), 1.0);
-+    press(&mut rt, '-');
-+    assert_eq!(rt.zoom(), 1.0, "it stops at 100%");
-+}
-+
-+#[test]
-+fn interface_size_keeps_the_panel_and_sidebar_inside_the_window() {
-+    for index in 0..6 {
-+        let mut rt = runtime("portal", true, PANE_SIZE);
-+        rt.update(|ui, _| ui.interface_size.choose(index));
-+        settle(&mut rt);
-+        let (width, height) = rt.viewport();
-+        for key in ["panel", "footer"] {
-+            let rect = element(&rt, key).rect;
-+            assert!(
-+                rect[0] + rect[2] <= width + 0.5 && rect[1] + rect[3] <= height + 0.5,
-+                "{key} at size {index}: {rect:?} in {width}x{height}"
-+            );
-+        }
 +    }
 +}
